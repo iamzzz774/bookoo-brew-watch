@@ -1,0 +1,12 @@
+/build/
+/dist/
+.DS_Store
+*.apk
+*.p12
+*.jks
+*.keystore
+*.db
+*.db-*
+.env
+.env.*
+local.properties

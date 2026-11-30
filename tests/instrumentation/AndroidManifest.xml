@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="coffee.bookoo.brew.watch.test" android:versionCode="1" android:versionName="1">
+  <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="35" />
+  <application android:label="BOOKOO Watch render test" android:hasCode="true" />
+  <instrumentation android:name="coffee.bookoo.brew.watch.RenderHarness" android:targetPackage="coffee.bookoo.brew.watch" android:label="Round render" />
+  <instrumentation android:name="coffee.bookoo.brew.watch.BrewIntegrationHarness" android:targetPackage="coffee.bookoo.brew.watch" android:label="Local fixture and read-only setup" />
+</manifest>
