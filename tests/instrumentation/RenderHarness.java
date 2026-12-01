@@ -14,11 +14,12 @@ import org.json.JSONObject;
 
 /** Local-only instrumented render; fixtures never touch BLE, notes or persistence. */
 public final class RenderHarness extends Instrumentation {
-    private boolean holdModal, exitOnly;
+    private boolean holdModal, exitOnly, reminderLabelOnly;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
         holdModal=args.getBoolean("holdModal") || "true".equals(args.getString("holdModal"));
         exitOnly="true".equals(args.getString("exitOnly"));
+        reminderLabelOnly="true".equals(args.getString("reminderLabelOnly"));
         start();
     }
     @Override public void onStart() {
@@ -28,6 +29,27 @@ public final class RenderHarness extends Instrumentation {
         try {
             Intent i=new Intent(getTargetContext(),MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             MainActivity a=(MainActivity) startActivitySync(i);
+            if (reminderLabelOnly) {
+                runOnMainSync(()->{
+                    try {
+                        ViewGroup host=a.findViewById(android.R.id.content);
+                        ArrayList<View> views=new ArrayList<>();
+                        host.findViewsWithText(views,"菜单",View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+                        if(views.size()!=1 || !views.get(0).performClick()) throw new AssertionError("menu missing");
+                        views.clear();
+                        host.findViewsWithText(views,"震动提醒",View.FIND_VIEWS_WITH_TEXT);
+                        if(views.size()!=1 || !views.get(0).performClick()) throw new AssertionError("reminder entry missing");
+                        List<String> text=labels(host);
+                        if(!text.contains("震动提醒") || !text.contains("添加提醒") && !text.contains("试一下震动"))
+                            throw new AssertionError("reminder page title missing");
+                    } catch(Throwable e) { failure[0]=e; }
+                    finally { a.finish(); }
+                });
+                if(failure[0]!=null) throw failure[0];
+                result.putString("stream","\nPASS: 震动提醒 menu and page title. No Bluetooth or settings writes.\n");
+                finish(Activity.RESULT_OK,result);
+                return;
+            }
             if (exitOnly) {
                 runOnMainSync(()->{
                     if (BrewSession.get(a).isRecording()) throw new AssertionError("Live brew");
@@ -64,8 +86,9 @@ public final class RenderHarness extends Instrumentation {
                     assertGrinderPicker(a,content,update);
                     assertRecipeStepper(a,content,update);
                     View retry=content.findViewWithTag("arc-action");
-                    if (!retry.isClickable() || !labels(content).contains("连接咖啡秤") || labels(content).contains("未连接"))
-                        throw new AssertionError("prep uses only the bottom reconnect action");
+                    View tare=content.findViewWithTag("tare-action");
+                    if (!retry.isClickable() || !"连接咖啡秤".contentEquals(retry.getContentDescription()) || !labels(content).contains("连秤") || tare.isEnabled())
+                        throw new AssertionError("prep reconnect / disabled tare");
                     for(int px:new int[]{360,400,466}) render(a,content,px,"idle",WatchPalette.OUTLINE);
                     Field chosen=MainActivity.class.getDeclaredField("chosen");
                     chosen.setAccessible(true);
@@ -78,11 +101,12 @@ public final class RenderHarness extends Instrumentation {
                         new float[]{0,0.2f,1.1f,2.1f,3f,2.5f,0.6f,Float.NaN,0.1f,1.9f,3.2f,2.3f,2.4f,3.3f,2.5f});
                     ScaleService.active=true;
                     update.invoke(a);
+                    if (!tare.isEnabled()) throw new AssertionError("fresh fixture should show enabled tare");
                     for (int px:new int[]{360,400,466}) render(a,content,px,px==466?"fixture":null);
                     if (!labels(content).containsAll(Arrays.asList("开始","测试手冲豆")) || labels(content).stream().anyMatch(s->s.startsWith("秤已连接") || s.equals("流速 · g/s"))) throw new AssertionError(labels(content));
                     ScaleService.snapshot=new ScaleService.Snapshot("实时称重",new Telemetry.Reading(145000,224.5,2.4,88),new Telemetry.Stats(),new float[0]);
                     update.invoke(a);
-                    if (!labels(content).contains("连接中") || labels(content).contains("开始")) throw new AssertionError("stale not hidden");
+                    if (!labels(content).contains("连接中") || labels(content).contains("开始") || tare.isEnabled()) throw new AssertionError("stale not hidden");
                     render(a,content,466,"stale",WatchPalette.OUTLINE);
                     if (labels(content).contains("流速曲线")) throw new AssertionError("redundant graph label");
                     assertShortBrewPrompt(a);
@@ -375,7 +399,7 @@ public final class RenderHarness extends Instrumentation {
                     throw new AssertionError("inconsistent homepage selector width @"+size);
                 verifySelectorCorners(v);
             }
-            if (!"arc-action".equals(v.getTag())) for(int x:new int[]{v.getLeft(),v.getRight()}) for(int y:new int[]{v.getTop(),v.getBottom()}) {
+            if (!"arc-action".equals(v.getTag()) && !"tare-action".equals(v.getTag())) for(int x:new int[]{v.getLeft(),v.getRight()}) for(int y:new int[]{v.getTop(),v.getBottom()}) {
                 if (Math.hypot(x-center,y-center)>radius) throw new AssertionError("clipped view "+j+" @ "+size);
             }
             if(v instanceof TextView) {
@@ -414,7 +438,13 @@ public final class RenderHarness extends Instrumentation {
                 b.getPixel(Math.round(size*220f/233),size/2)!=WatchPalette.OUTLINE)
                 throw new AssertionError("ratio arc not proportional at 1:15");
         }
-        if(b.getPixel(size/2,Math.round(size*.965f))!=expectedActionColor ||
+        View tare=root.findViewWithTag("tare-action");
+        if(tare!=null) {
+            int y=Math.round(size*.83f);
+            if(b.getPixel(size/2,y)!=WatchPalette.BG || b.getPixel(Math.round(size*.37f),y)!=expectedActionColor ||
+                b.getPixel(Math.round(size*.63f),y)!=(tare.isEnabled()?0xff414141:WatchPalette.PANEL))
+                throw new AssertionError("split arc colors / center gap");
+        } else if(b.getPixel(size/2,Math.round(size*.965f))!=expectedActionColor ||
             b.getPixel(Math.round(size*.20f),Math.round(size*.965f))==expectedActionColor)
             throw new AssertionError("bottom arc fill/geometry");
         File target=new File(a.getExternalFilesDir(null),"render-"+name+".png");

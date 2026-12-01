@@ -18,7 +18,7 @@ public final class MainActivity extends Activity {
     private static final int INK=WatchPalette.TEXT, SUB=WatchPalette.SUB, BG=WatchPalette.BG;
     private final Handler main=new Handler(Looper.getMainLooper());
     private TextView state, weight, timer, flow, ratio, detail, beanLabel;
-    private ArcButton button;
+    private ArcButton button, tareButton;
     private Chart chart;
     private RoundLayout dashboard;
     private boolean dashboardVisible, livePage;
@@ -112,9 +112,23 @@ public final class MainActivity extends Activity {
         if (live) buildLive(layout); else buildPreparation(layout);
         detail=text("",10,SUB,false);
         layout.place(detail,51,live?166:173,182,185,10);
-        button=new ArcButton();
+        button=new ArcButton(live?0:-1);
         button.setOnClickListener(v->primaryAction());
-        layout.place(button,40,171,193,228,15);
+        if(live) {
+            tareButton=null;
+            layout.place(button,40,171,193,228,15);
+        } else {
+            layout.place(button,40,171,115,228,15);
+            tareButton=new ArcButton(1);
+            tareButton.setTag("tare-action");
+            tareButton.setText("去皮");
+            tareButton.setOnClickListener(v->{
+                if(!foreground || !dashboardVisible || session.isRecording() || suppressDiscoveryForFixture) return;
+                if(!ScaleService.tare(this)) toast("暂不能去皮，请检查秤连接");
+                update();
+            });
+            layout.place(tareButton,118,171,193,228,15);
+        }
         setContentView(layout);
         update();
     }
@@ -177,6 +191,7 @@ public final class MainActivity extends Activity {
         if (interruptedDraft) { interrupted(); return; }
         if (draftUnreadable) { update(); return; }
         if (!freshScale()) { requestConnect(); return; }
+        if (ScaleService.tarePending()) return;
         if (!hasBeanChoice()) { beanList(); return; }
         startBrew();
     }
@@ -195,6 +210,7 @@ public final class MainActivity extends Activity {
         pageBack=this::showDashboard;
         WatchForm form=new WatchForm(this,"菜单");
         form.button("选择手冲豆",()->beanList(this::menu));
+        form.button("震动提醒",this::pourSettings);
         form.button("同步设备预设",this::syncEquipment);
         form.button("本地记录",this::showHistory);
         form.button("云连接",()->startActivity(new Intent(this,CloudSetupActivity.class)));
@@ -205,6 +221,60 @@ public final class MainActivity extends Activity {
             grinderRequested=false; grinder.close(); showDashboard();
         });
         form.button("返回冲煮",this::showDashboard);
+        form.show();
+    }
+    private void pourSettings() {
+        java.util.ArrayList<Integer> times=new java.util.ArrayList<>();
+        for(int seconds:PourAlerts.read(this)) times.add(seconds);
+        editPourStages(times,PourAlerts.settings(this).getBoolean("enabled",false));
+    }
+    private void editPourStages(java.util.ArrayList<Integer> times,boolean enabled) {
+        if(session.isRecording()) return;
+        dashboardVisible=false;
+        pageBack=this::menu;
+        WatchForm form=new WatchForm(this,"震动提醒");
+        form.label("从点「开始」计时",12,SUB,false);
+        form.button(enabled?"✓ 提醒已开启":"提醒已关闭",()->editPourStages(times,!enabled));
+        for(int i=0;i<times.size();i++) {
+            final int row=i;
+            form.button("第 "+(i+1)+" 段 · "+timeLabel(times.get(i)),()->editPourTime(times,enabled,row));
+        }
+        if(times.size()<PourAlerts.MAX_STAGES) form.button("添加提醒",()->editPourTime(times,enabled,-1));
+        form.button("试一下震动",()->PourAlerts.vibrate(this));
+        form.primary("保存",()->{
+            if(PourAlerts.save(this,enabled,times)) { menu(); toast("已保存震动提醒"); }
+            else toast("保存失败，请重试");
+        });
+        form.show();
+    }
+    private static String timeLabel(int seconds) { return String.format(Locale.ROOT,"%d:%02d",seconds/60,seconds%60); }
+    private void editPourTime(java.util.ArrayList<Integer> times,boolean enabled,int row) {
+        pageBack=()->editPourStages(times,enabled);
+        WatchForm form=new WatchForm(this,row<0?"添加提醒":"第 "+(row+1)+" 段");
+        int proposed=row<0?(times.isEmpty()?30:Math.min(PourAlerts.MAX_SECONDS,times.get(times.size()-1)+30)):times.get(row);
+        int[] value={proposed};
+        TextView display=form.label(timeLabel(value[0]),28,INK,true);
+        LinearLayout controls=new LinearLayout(this);
+        form.column.addView(controls,new LinearLayout.LayoutParams(-1,-2));
+        for(int delta:new int[]{-10,-1,1,10}) {
+            TextView b=new TextView(this); b.setText((delta>0?"+":"")+delta);
+            b.setContentDescription((delta>0?"加":"减")+Math.abs(delta)+"秒");
+            b.setTextSize(15); b.setTextColor(WatchPalette.GREEN); b.setGravity(Gravity.CENTER);
+            b.setBackground(WearChrome.surface(WatchPalette.PANEL,form.dp(12)));
+            LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,form.dp(48),1);
+            p.setMargins(form.dp(2),0,form.dp(2),0); controls.addView(b,p);
+            b.setOnClickListener(v->{value[0]=Math.max(1,Math.min(PourAlerts.MAX_SECONDS,value[0]+delta));set(display,timeLabel(value[0]));});
+            b.setOnLongClickListener(v->{value[0]=Math.max(1,Math.min(PourAlerts.MAX_SECONDS,value[0]+delta*6));set(display,timeLabel(value[0]));return true;});
+        }
+        form.label("单位：秒",11,SUB,false);
+        if(row>=0) form.button("删除这一段",()->{times.remove(row);editPourStages(times,enabled);});
+        form.primary("确定",()->{
+            int other=times.indexOf(value[0]);
+            if(other>=0 && other!=row) { toast("这个时间已设置"); return; }
+            boolean first=times.isEmpty();
+            if(row<0) times.add(value[0]); else times.set(row,value[0]);
+            java.util.Collections.sort(times); editPourStages(times,enabled || first);
+        });
         form.show();
     }
     private void syncEquipment() {
@@ -506,8 +576,13 @@ public final class MainActivity extends Activity {
             if (!skipBean && !config.scope.equals(chosenScope)) {
                 chosen=null; chosenScope=null; localMessage="云连接已切换，请重新选豆"; beanList(); return;
             }
+            long began=SystemClock.elapsedRealtime();
             session.begin(config.scope,chosen,dose,temperature,dripper,grinderChoice,manualGrindTicks(grinderChoice),ScaleService.snapshot.reading.grams,
-                System.currentTimeMillis(),SystemClock.elapsedRealtime(),!skipBean);
+                System.currentTimeMillis(),began,!skipBean);
+            if(!suppressDiscoveryForFixture) {
+                session.armPourAlerts(this,began);
+                if(!ScaleService.startCupTimer(this)) toast("秤计时未启动，手表仍在记录");
+            }
             sampleWriteFailed=false;
             ScaleService.clearPlot();
             getSharedPreferences("recipe",MODE_PRIVATE).edit().putFloat("dose",(float)dose)
@@ -518,7 +593,7 @@ public final class MainActivity extends Activity {
     private void requestEnd() {
         if (session.elapsedMs(SystemClock.elapsedRealtime())>=30_000 && session.sampleCount()>=2) { saveCup(); return; }
         Runnable discard=()->{
-            try { session.discardActive(); grinderRequested=false; grinder.close(); localMessage="已放弃"; }
+            try { session.discardActive(); ScaleService.stopCupTimer(this); grinderRequested=false; grinder.close(); localMessage="已放弃"; }
             catch(Exception failed) { localMessage="放弃失败 · 本杯已保留"; }
             showDashboard();
         };
@@ -531,6 +606,7 @@ public final class MainActivity extends Activity {
     private void saveCup() {
         try {
             JSONObject cup=session.finish(SystemClock.elapsedRealtime(),grinderRequested?grinder::recordForCup:null);
+            ScaleService.stopCupTimer(this);
             grinderRequested=false; grinder.close();
             localMessage=cup.optBoolean("partial")?"已保存 · 不完整":"已保存 · 等待上传";
             showDashboard();
@@ -671,6 +747,7 @@ public final class MainActivity extends Activity {
         // Applies to the visible app, even before a scale is connected.
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         foreground=true;
+        if(session.isRecording() && !dashboardVisible) showDashboard();
         if (!session.isRecording()) refreshDraftState();
         if (!session.isRecording() && !suppressDiscoveryForFixture) readEquipment(false);
         if (!suppressDiscoveryForFixture) ScaleService.resumeUi();
@@ -684,6 +761,10 @@ public final class MainActivity extends Activity {
         clearExitSwipe();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         foreground=false;
+        if(session.isRecording()) {
+            PowerManager power=getSystemService(PowerManager.class);
+            android.util.Log.i(ScaleService.TAG,"live UI paused; interactive="+(power!=null && power.isInteractive()));
+        }
         if (!suppressDiscoveryForFixture) ScaleService.pauseUi(this,!isFinishing());
         if (!session.isRecording() && grinder!=null) { grinderRequested=false; grinder.close(); }
         main.removeCallbacks(pulse);
@@ -796,35 +877,61 @@ public final class MainActivity extends Activity {
             if(!seenFeedback.equals(feedback)) { seenFeedback=feedback; feedbackUntil=now+4500; }
             if(!draftUnreadable && now>=feedbackUntil) feedback="";
             set(detail,feedback);
-            set(button,interruptedDraft ? "处理上次冲煮" : draftUnreadable ? "检查草稿" : fresh ? (hasBeanChoice()?"开始":"选豆") : ScaleService.active ? "连接中" : "连接咖啡秤");
+            boolean taring=ScaleService.tarePending();
+            button.setReady(fresh && !taring);
+            button.setEnabled(!taring);
+            set(button,interruptedDraft ? "处理草稿" : draftUnreadable ? "检查草稿" : fresh ? (hasBeanChoice()?"开始":"选豆") : ScaleService.active ? "连接中" : "连秤");
+            String description="连秤".contentEquals(button.getText())?"连接咖啡秤":button.getText().toString();
+            if(!description.contentEquals(button.getContentDescription()==null?"":button.getContentDescription())) button.setContentDescription(description);
+            boolean canTare=fresh && (suppressDiscoveryForFixture || ScaleService.canTare(this));
+            tareButton.setReady(canTare);
+            tareButton.setEnabled(canTare);
+            set(tareButton,taring?"去皮中":"去皮");
+            tareButton.setTextColor(canTare?WatchPalette.ON_PRIMARY:taring?SUB:0xffaaaaaa);
         }
     }
     private final class ArcButton extends TextView {
         private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path shape=new Path();
+        private final int side;
         private boolean ready;
 
         void setReady(boolean value) {
             if(ready!=value) { ready=value; invalidate(); }
         }
 
-        ArcButton() {
+        ArcButton() { this(0); }
+        ArcButton(int side) {
             super(MainActivity.this);
+            this.side=side;
             setTag("arc-action");
             setGravity(Gravity.CENTER); setSingleLine(true); setHorizontallyScrolling(false); setIncludeFontPadding(false);
             setTypeface(Typeface.create("sans-serif",Typeface.BOLD)); setTextColor(WatchPalette.ON_PRIMARY);
             setFocusable(true);
             // The concave annular strip is replaced by a broad top edge and softened sides.
-            shape.moveTo(22,16); shape.lineTo(131,16);
-            shape.cubicTo(144,16,149,24,142,34);
-            shape.cubicTo(127,48,101,56,76.5f,56);
-            shape.cubicTo(52,56,26,48,11,34);
-            shape.cubicTo(4,24,9,16,22,16); shape.close();
+            shape.moveTo(22,16);
+            if(side==0) {
+                shape.lineTo(131,16);
+                shape.cubicTo(144,16,149,24,142,34);
+                shape.cubicTo(127,48,101,56,76.5f,56);
+                shape.cubicTo(52,56,26,48,11,34);
+                shape.cubicTo(4,24,9,16,22,16);
+            } else {
+                shape.lineTo(69,16);
+                shape.cubicTo(73,16,75,18,75,22);
+                shape.lineTo(75,48.5f);
+                shape.cubicTo(75,53,73,56,68.5f,55.5f);
+                shape.cubicTo(49,54.5f,26,47,12.5f,35);
+                shape.cubicTo(6.5f,29.5f,6,24.5f,10,20);
+                shape.cubicTo(13,17.5f,17,16,22,16);
+            }
+            shape.close();
             setBackground(new android.graphics.drawable.Drawable() {
                 @Override public void draw(Canvas c) {
                     Rect b=getBounds();
-                    int frame=c.save(); c.translate(b.left,b.top); c.scale(b.width()/153f,b.height()/57f);
-                    paint.setColor(ready?WatchPalette.PRIMARY:WatchPalette.OUTLINE); c.drawPath(shape,paint);
+                    int frame=c.save(); c.translate(b.left,b.top); c.scale(b.width()/(side==0?153f:75f),b.height()/57f);
+                    if(side>0) { c.translate(75,0); c.scale(-1,1); }
+                    paint.setColor(side>0?(ready?0xff414141:WatchPalette.PANEL):ready?WatchPalette.PRIMARY:WatchPalette.OUTLINE); c.drawPath(shape,paint);
                     if(isPressed() || isFocused()) { paint.setColor(WatchPalette.PRIMARY_RIPPLE); c.drawPath(shape,paint); }
                     c.restoreToCount(frame);
                 }
@@ -835,14 +942,17 @@ public final class MainActivity extends Activity {
         }
         @Override public CharSequence getAccessibilityClassName() { return "android.widget.Button"; }
         @Override protected void onMeasure(int w,int h) {
-            int top=Math.round(MeasureSpec.getSize(h)*0.25f);
-            if(getPaddingTop()!=top) setPadding(0,top,0,0);
+            int top=Math.round(MeasureSpec.getSize(h)*(side==0?.25f:.20f));
+            int inset=side==0?0:Math.round(MeasureSpec.getSize(w)*.19f);
+            int left=side<0?inset:0, right=side>0?inset:0;
+            if(getPaddingTop()!=top || getPaddingLeft()!=left || getPaddingRight()!=right) setPadding(left,top,right,0);
             super.onMeasure(w,h);
         }
         @Override protected void drawableStateChanged() { super.drawableStateChanged(); invalidate(); }
         @Override public boolean onTouchEvent(MotionEvent e) {
+            if(!isEnabled()) return false;
             if (e.getActionMasked()==MotionEvent.ACTION_DOWN || e.getActionMasked()==MotionEvent.ACTION_UP) {
-                double x=e.getX()*153/getWidth()-76.5,y=e.getY()*57/getHeight();
+                double x=(side>0?78:0)+e.getX()*(side==0?153:75)/getWidth()-76.5,y=e.getY()*57/getHeight();
                 double r=Math.hypot(x,y+54.5);
                 if (y<14 || Math.abs(x)>71 || r>113) {
                     if (e.getActionMasked()==MotionEvent.ACTION_DOWN) return false;

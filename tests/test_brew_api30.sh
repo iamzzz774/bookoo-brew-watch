@@ -39,7 +39,7 @@ printf '%s\n' \
     '</manifest>' > "$WORK/AndroidManifest.xml"
 SRC="$ROOT/src/main/java/coffee/bookoo/brew/watch"
 "${JAVA_BIN}javac" --release 8 -encoding UTF-8 -Xlint:all -cp "$API" -d "$WORK/classes" \
-    "$SRC/BrewStore.java" "$SRC/BrewSession.java" "$SRC/WatchStock.java" "$SRC/CloudClient.java" "$SRC/EquipmentPresets.java" "$SRC/Telemetry.java" "$SRC/Mt80Selection.java" "$SRC/Mt80Detector.java" "$SRC/Mt80Protocol.java" "$ROOT/tests/test_brew_api30.java"
+    "$SRC/BrewStore.java" "$SRC/BrewSession.java" "$SRC/PourAlerts.java" "$SRC/WatchStock.java" "$SRC/CloudClient.java" "$SRC/EquipmentPresets.java" "$SRC/Telemetry.java" "$SRC/Mt80Selection.java" "$SRC/Mt80Detector.java" "$SRC/Mt80Protocol.java" "$ROOT/tests/test_brew_api30.java"
 "${JAVA_BIN}jar" cf "$WORK/test.jar" -C "$WORK/classes" .
 "$TOOLS/d8" --lib "$API" --min-api 30 --output "$WORK/dex" "$WORK/test.jar"
 "$TOOLS/aapt2" link -I "$API" --manifest "$WORK/AndroidManifest.xml" -o "$WORK/base.apk"

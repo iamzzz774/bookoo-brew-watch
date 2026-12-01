@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="coffee.bookoo.brew.watch" android:versionCode="25" android:versionName="0.2.22">
+    package="coffee.bookoo.brew.watch" android:versionCode="28" android:versionName="0.2.25">
     <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="35" />
     <uses-feature android:name="android.hardware.type.watch" android:required="true" />
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="true" />
@@ -11,8 +11,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <application android:theme="@style/WatchTheme" android:label="BOOKOO Brew 手表" android:allowBackup="false" android:usesCleartextTraffic="false" android:supportsRtl="true" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher">
-        <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="portrait" android:excludeFromRecents="true">
+        <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="portrait" android:excludeFromRecents="true" android:launchMode="singleTop">
+            <meta-data android:name="oplus.screen_off_go_watch_timeout_ms" android:value="900000" />
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
         </activity>
         <activity android:name=".CloudSetupActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />

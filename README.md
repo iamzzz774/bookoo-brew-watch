@@ -4,10 +4,12 @@
 
 ## 怎么用
 
-1. 在 Releases 下载手表 APK，不要把 GitHub 自动生成的源码 ZIP 当作安装包。在已启用调试的手表上执行 `adb install -r bookoo-brew-watch-0.2.22.apk`。只有签名相同才能覆盖安装；不要为覆盖安装随意卸载并丢失本地记录。
+1. 在 Releases 下载手表 APK，不要把 GitHub 自动生成的源码 ZIP 当作安装包。在已启用调试的手表上执行 `adb install -r bookoo-brew-watch-0.2.25.apk`。只有签名相同才能覆盖安装；不要为覆盖安装随意卸载并丢失本地记录。
 2. 开启蓝牙。在国行 X3 的 Android 11 上开启定位服务并授权前台定位以扫描 BLE，应用不读取定位坐标。先让其他终端释放咖啡秤与 MT80。打开手表 App 后自动找秤；上一次选择 MT80 时也会自动找磨豆机，选手磨时不扫 MT80。
 3. 只做本地记录可选「不使用咖啡豆」。要选云豆与直传笔记，先在「云连接」导入**自己的** Brew Guide/Supabase 配置。项目不附服务地址或账号。使用 `anon` 或 `publishable` 客户端密钥，不使用 `service_role` 或 secret key；请先为自己的实例配置访问控制，用户 ID 不是认证。见[云客户端说明](docs/cloud-client.md)。如配套手机端已发布滤杯和磨豆机预设，可在表上点「同步设备预设」。
-4. 秤有有效读数后点「开始」，冲完点「结束」。已选择豆子的完整记录在笔记确认后按本杯粉量扣库存；选择不使用咖啡豆不扣库。长按删除只删手表本地副本。咖啡秤只读遥测，不发硬件去皮或计时指令；MT80 只读取当前磨豆参数，不改磨豆机设置。
+4. 秤有有效读数后，首页左侧「开始」，右侧「去皮」。去皮只在待机时可用，不会开始计时。点「开始」后，手表开始记录，并向支持手动计时的已连接秤发送计时指令；结束时发送停止指令。App 不会切换秤的模式，计时指令失败不影响手表记录。MT80 只读取当前磨豆参数，不改磨豆机设置。
+5. 「菜单 → 震动提醒」可设置最多 8 个时间点，均从点「开始」算起。可关闭或试震；冲煮结束或放弃后不再触发剩余提醒。
+6. 已选择豆子的完整记录在笔记确认后按本杯粉量扣库存；选择不使用咖啡豆不扣库。长按删除只删手表本地副本。
 
 ## 自行构建
 
@@ -22,6 +24,6 @@ APK 输出至 `dist/`。本地签名只用于自己的构建，不能覆盖安�
 
 离线测试脚本位于 `tests/`。`test_cloud.sh`、`test_mt80.sh` 使用 Android SDK jar 和 Robolectric `android-all:15-robolectric-12650502`，可用 `ANDROID_JVM_JAR` 或 `MT80_ANDROID_RUNTIME` 指定。`test_manual_grind.sh`、`test_scale_phone_connection.sh` 还需 JUnit 4.13.2、Robolectric 4.14.1 及其依赖、对应的 `android-all-instrumented:15-robolectric-12650502-i7`、AndroidX Test Monitor 1.7.2 和 Espresso Idling Resource 3.6.1；用 `M2_REPOSITORY` 指定已准备的 Maven 缓存。SQLite 仪器测试说明见[本地记录](docs/local-brew.md)。
 
-已在国行 X3 上验证原签名覆盖安装、前台同时启动两类设备查找，现场实拍可见 MT80 参数和咖啡秤读数。不代表其他手表型号兼容，也不承诺所有固件、长时间熄屏以及任意自建云部署均已验证。
+已在国行 X3 上验证原签名覆盖安装、震动提醒菜单及页面标题；此前已验证前台能同时启动两类设备查找。本版包含冲煮时保持亮屏的保护；佩戴时的系统回表盘行为、实体秤面板去皮及计时、多段实际震感仍待现场验证。
 
 第三方协议及图标说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

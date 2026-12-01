@@ -169,16 +169,56 @@ public class ManualGrindTest {
         try(org.robolectric.android.controller.ActivityController<MainActivity> c=Robolectric.buildActivity(MainActivity.class).setup()) {
             MainActivity a=c.get();
             BrewStore store=BrewSession.get(a).store();
-            assertNull(find(content(a),"处理上次冲煮",false));
+            assertNull(find(content(a),"处理草稿",false));
             store.beginDraft(BrewStore.header("bookoo-314159","fixture",1773123456789L,15,92,"V60",null));
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(1,java.util.concurrent.TimeUnit.SECONDS);
-            assertNull(find(content(a),"处理上次冲煮",false));
+            assertNull(find(content(a),"处理草稿",false));
             c.pause().resume();
-            find(content(a),"处理上次冲煮",false).performClick();
+            find(content(a),"处理草稿",false).performClick();
             android.app.Dialog dialog=org.robolectric.shadows.ShadowDialog.getLatestDialog();
             find(dialog.getWindow().getDecorView(),"放弃",false).performClick();
             assertFalse(store.hasDraft());
-            assertNull(find(content(a),"处理上次冲煮",false));
+            assertNull(find(content(a),"处理草稿",false));
+        }
+    }
+
+    @Test public void pourRemindersCanBeEditedAndOnlyFireAtSavedStages() throws Exception {
+        android.content.Context app=RuntimeEnvironment.getApplication();
+        PourAlerts.settings(app).edit().clear().commit();
+        MainActivity.suppressDiscoveryForFixture=true;
+        try(org.robolectric.android.controller.ActivityController<MainActivity> c=Robolectric.buildActivity(MainActivity.class).setup()) {
+            MainActivity a=c.get();
+            find(content(a),"菜单",true).performClick();
+            find(content(a),"震动提醒",false).performClick();
+            assertNotNull(find(content(a),"震动提醒",false));
+            find(content(a),"添加提醒",false).performClick();
+            find(content(a),"加1秒",true).performClick();
+            find(content(a),"确定",false).performClick();
+            find(content(a),"添加提醒",false).performClick();
+            find(content(a),"确定",false).performClick();
+            assertArrayEquals(new int[0],PourAlerts.read(app));
+            find(content(a),"保存",false).performClick();
+            assertArrayEquals(new int[]{31,61},PourAlerts.read(app));
+            assertTrue(PourAlerts.settings(app).getBoolean("enabled",false));
+            assertFalse(PourAlerts.save(app,true,java.util.Arrays.asList(5,5)));
+            org.robolectric.shadows.ShadowVibrator vibrator=org.robolectric.Shadows.shadowOf(app.getSystemService(android.os.Vibrator.class));
+            vibrator.setHasVibrator(true);
+            org.robolectric.shadows.ShadowLooper looper=org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper());
+            PourAlerts alerts=new PourAlerts(app);
+            alerts.start(android.os.SystemClock.elapsedRealtime());
+            looper.idleFor(30,java.util.concurrent.TimeUnit.SECONDS);
+            assertFalse(vibrator.isVibrating());
+            looper.idleFor(1,java.util.concurrent.TimeUnit.SECONDS);
+            assertTrue(vibrator.isVibrating());
+            c.pause().resume(); // UI re-entry neither clears nor restarts the pending alert.
+            looper.idleFor(29,java.util.concurrent.TimeUnit.SECONDS);
+            assertFalse(vibrator.isVibrating());
+            looper.idleFor(1,java.util.concurrent.TimeUnit.SECONDS);
+            assertTrue(vibrator.isVibrating());
+            alerts.start(android.os.SystemClock.elapsedRealtime());
+            alerts.stop();
+            looper.idleFor(62,java.util.concurrent.TimeUnit.SECONDS);
+            assertFalse(vibrator.isVibrating());
         }
     }
 

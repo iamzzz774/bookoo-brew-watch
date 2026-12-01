@@ -33,6 +33,9 @@ public class ScalePhoneConnectionTest {
         int mtu, discoveries, descriptorWrites;
         boolean startMtu=true;
         byte[] descriptorValue;
+        boolean expectTimer;
+        int timerType;
+        final java.util.List<byte[]> timerWrites=new java.util.ArrayList<>();
         @Implementation @Override protected boolean requestMtu(int requested) { mtu=requested; return startMtu; }
         @Implementation @Override protected boolean discoverServices() { discoveries++; return super.discoverServices(); }
         @Implementation protected int writeDescriptor(BluetoothGattDescriptor descriptor, byte[] value) {
@@ -41,7 +44,10 @@ public class ScalePhoneConnectionTest {
             return BluetoothStatusCodes.SUCCESS;
         }
         @Implementation @Override protected int writeCharacteristic(BluetoothGattCharacteristic c, byte[] v, int type) {
-            throw new AssertionError("Connection must never write a characteristic");
+            if(!expectTimer || !uuid("ff12").equals(c.getUuid())) throw new AssertionError("Unexpected characteristic write");
+            timerType=type;
+            timerWrites.add(v.clone());
+            return BluetoothStatusCodes.SUCCESS;
         }
         @Implementation @Override protected boolean writeCharacteristic(BluetoothGattCharacteristic c) {
             throw new AssertionError("Connection must never write a characteristic");
@@ -49,6 +55,8 @@ public class ScalePhoneConnectionTest {
     }
 
     private ServiceController<ScaleService> controller;
+    private BluetoothGatt liveGatt;
+    private BluetoothGattCharacteristic timer;
     private BluetoothAdapter adapter;
     private ShadowBluetoothLeScanner scanner;
     private final ShadowLooper main=shadowOf(Looper.getMainLooper());
@@ -121,6 +129,10 @@ public class ScalePhoneConnectionTest {
         BluetoothGatt g=scanForPeer();
         GattFixture fake=Shadow.extract(g);
         BluetoothGattCharacteristic weight=service(fake);
+        liveGatt=g;
+        timer=new BluetoothGattCharacteristic(uuid("ff12"),BluetoothGattCharacteristic.PROPERTY_WRITE |
+            BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,0);
+        weight.getService().addCharacteristic(timer);
         connected(g,fake);
         waitMs(350);
         fake.getGattCallback().onMtuChanged(g,185,BluetoothGatt.GATT_SUCCESS);
@@ -134,6 +146,79 @@ public class ScalePhoneConnectionTest {
         frame.run();
         assertEquals(1,ScaleService.snapshot.count);
         return frame;
+    }
+    @Test public void timerWritesOnlyForExplicitBrewAndSerializesResetStartStop() {
+        runningScale();
+        GattFixture fake=Shadow.extract(liveGatt);
+        ScaleService svc=controller.get();
+        assertFalse(ScaleService.startCupTimer(svc));
+        ScaleService.stopCupTimer(svc);
+        assertTrue(fake.timerWrites.isEmpty());
+        fake.expectTimer=true;
+        BrewSession brew=BrewSession.get(svc);
+        brew.begin(new String(new char[64]).replace('\0','a'),null,15,92,"V60",0,1_790_000_000_000L,android.os.SystemClock.elapsedRealtime());
+        try {
+            assertTrue(ScaleService.startCupTimer(svc));
+            assertFalse(ScaleService.startCupTimer(svc));
+            ScaleService.stopCupTimer(svc);
+            assertEquals(1,fake.timerWrites.size());
+            assertEquals(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT,fake.timerType);
+            assertArrayEquals(new byte[]{3,10,6,0,0,15},fake.timerWrites.get(0));
+            fake.getGattCallback().onCharacteristicWrite(liveGatt,timer,BluetoothGatt.GATT_SUCCESS);
+            main.idle();
+            assertEquals(2,fake.timerWrites.size());
+            assertArrayEquals(new byte[]{3,10,4,0,0,13},fake.timerWrites.get(1));
+            brew.discardActive();
+            ScaleService.stopCupTimer(svc);
+            assertEquals(2,fake.timerWrites.size());
+            fake.getGattCallback().onCharacteristicWrite(liveGatt,timer,BluetoothGatt.GATT_SUCCESS);
+            main.idle();
+            assertEquals(3,fake.timerWrites.size());
+            assertArrayEquals(new byte[]{3,10,5,0,0,12},fake.timerWrites.get(2));
+            fake.getGattCallback().onCharacteristicWrite(liveGatt,timer,BluetoothGatt.GATT_SUCCESS);
+            main.idle();
+            ScaleService.stopCupTimer(svc);
+            assertEquals(3,fake.timerWrites.size());
+        } finally { brew.discardActive(); }
+    }
+    @Test public void tareOnlyOnFreshIdleLinkAndWaitsForPostTareTelemetry() {
+        Runnable frame=runningScale();
+        GattFixture fake=Shadow.extract(liveGatt);
+        ScaleService svc=controller.get();
+        assertTrue(fake.timerWrites.isEmpty());
+        assertTrue(ScaleService.canTare(svc));
+        fake.expectTimer=true;
+        assertTrue(ScaleService.tare(svc));
+        assertTrue(ScaleService.tarePending());
+        assertFalse(ScaleService.tare(svc));
+        assertEquals(1,fake.timerWrites.size());
+        assertArrayEquals(new byte[]{3,10,1,0,0,8},fake.timerWrites.get(0));
+        fake.getGattCallback().onCharacteristicWrite(liveGatt,timer,BluetoothGatt.GATT_SUCCESS);
+        main.idle();
+        waitMs(249); frame.run();
+        assertTrue(ScaleService.tarePending());
+        waitMs(1); frame.run();
+        assertFalse(ScaleService.tarePending());
+        BrewSession brew=BrewSession.get(svc);
+        brew.begin(new String(new char[64]).replace('\0','a'),null,15,92,"V60",0,1_790_000_000_000L,android.os.SystemClock.elapsedRealtime());
+        try { assertFalse(ScaleService.tare(svc)); }
+        finally { brew.discardActive(); }
+        waitMs(Telemetry.STALE_MS+1);
+        assertFalse(ScaleService.tare(svc));
+        assertEquals(1,fake.timerWrites.size());
+    }
+    @Test public void unacknowledgedTareClosesLinkAndDoesNotRetryOrStartTimer() {
+        runningScale();
+        GattFixture fake=Shadow.extract(liveGatt);
+        fake.expectTimer=true;
+        ScaleService svc=controller.get();
+        assertTrue(ScaleService.tare(svc));
+        waitMs(4001);
+        assertFalse(ScaleService.active);
+        assertFalse(ScaleService.tarePending());
+        assertNull(ScaleService.snapshot.reading);
+        assertFalse(ScaleService.tare(svc));
+        assertEquals(1,fake.timerWrites.size());
     }
     private void interactive(boolean value) {
         shadowOf(controller.get().getSystemService(android.os.PowerManager.class)).setIsInteractive(value);

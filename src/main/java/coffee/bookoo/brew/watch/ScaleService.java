@@ -8,7 +8,7 @@ import android.os.*;
 import android.util.Log;
 import java.util.*;
 
-/** One bounded read-only scale discovery attempt and its eventual connection. */
+/** One bounded discovery attempt; only explicit brews can use the verified link's timer. */
 public final class ScaleService extends Service {
     static final String TAG="BookooWatchProbe", STOP="coffee.bookoo.brew.watch.STOP";
     static final String MANUAL="manual";
@@ -17,7 +17,8 @@ public final class ScaleService extends Service {
     private static final long SCAN_MS=10_000, SETUP_MS=15_000, FIRST_FRAME_MS=5_000;
     private static final long MTU_SETTLE_MS=350;
     private static final int PHONE_MTU=512;
-    private static final UUID SERVICE=uuid("0ffe"), WEIGHT=uuid("ff11"), CCCD=uuid("2902");
+    private static final UUID SERVICE=uuid("0ffe"), WEIGHT=uuid("ff11"), TIMER=uuid("ff12"), CCCD=uuid("2902");
+    private static final int TARE=0x01, START_TIMER=0x04, STOP_TIMER=0x05, RESET_TIMER=0x06;
     private enum Phase { SCAN, CONNECT, MTU_SETTLE, MTU, SERVICES, CCCD, FIRST_FRAME, LIVE }
     private static UUID uuid(String id) { return UUID.fromString("0000"+id+"-0000-1000-8000-00805f9b34fb"); }
     static final class Snapshot {
@@ -65,6 +66,36 @@ public final class ScaleService extends Service {
         current.lastPoint=-1;
         current.publish(current.state);
     }
+    static boolean tarePending() { return current!=null && current.tareAfter>=0; }
+    static boolean canTare(Context context) {
+        ScaleService s=current;
+        if(s==null || !discoveryVisible || BrewSession.get(context).isRecording() || s.phase!=Phase.LIVE ||
+            s.timerOwned || s.timerWrite!=0 || s.tareAfter>=0 || s.timerCharacteristic==null ||
+            !s.stats.fresh(SystemClock.elapsedRealtime())) return false;
+        return (s.timerCharacteristic.getProperties() & (BluetoothGattCharacteristic.PROPERTY_WRITE |
+            BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE))!=0;
+    }
+    static boolean tare(Context context) {
+        if(!canTare(context)) return false;
+        ScaleService s=current;
+        if(!s.writeScaleCommand(TARE)) return false;
+        s.tareAfter=Long.MAX_VALUE;
+        return true;
+    }
+    static boolean startCupTimer(Context context) {
+        ScaleService s=current;
+        if(s==null || !BrewSession.get(context).isRecording() || s.timerOwned ||
+                !s.stats.fresh(SystemClock.elapsedRealtime()) || !s.writeScaleCommand(RESET_TIMER)) return false;
+        s.timerOwned=true;
+        return true;
+    }
+    static void stopCupTimer(Context context) {
+        ScaleService s=current;
+        if(s==null || !s.timerOwned || BrewSession.get(context).isRecording()) return;
+        s.timerOwned=false;
+        if(s.timerWrite==START_TIMER) s.stopAfterStart=true;
+        else if(s.timerWrite!=RESET_TIMER) s.writeScaleCommand(STOP_TIMER);
+    }
     private final Handler main=new Handler(Looper.getMainLooper());
     private final Map<String,BluetoothDevice> candidates=new LinkedHashMap<>();
     private final Telemetry.Stats stats=new Telemetry.Stats();
@@ -76,6 +107,10 @@ public final class ScaleService extends Service {
     private final Object token=new Object();
     private BluetoothLeScanner scanner;
     private BluetoothGatt gatt;
+    private BluetoothGattCharacteristic timerCharacteristic;
+    private boolean timerOwned, stopAfterStart;
+    private int timerWrite;
+    private long tareAfter=-1;
     private String candidatePeer;
     private String requiredPeer;
     private String preferredPeer;
@@ -90,6 +125,23 @@ public final class ScaleService extends Service {
     private final Runnable setupTimeout=()->finish("连接／订阅超时");
     private final Runnable scanTimeout=()->scanDone(false);
     private final Runnable firstFrameTimeout=()->finish("未收到有效称重数据");
+    private final Runnable timerTimeout=()->{
+        // Do not issue Start from a late reset callback, or attribute an old callback to a new operation.
+        timerOwned=false;
+        stopAfterStart=false;
+        Log.w(TAG,"scale command did not complete; will not retry");
+        if(timerWrite==TARE) {
+            tareWarning();
+            finish("去皮未确认");
+        } else timerWarning();
+    };
+    private void tareWarning() {
+        if(discoveryVisible) android.widget.Toast.makeText(this,"去皮未确认，请检查秤显示",android.widget.Toast.LENGTH_SHORT).show();
+    }
+    private void timerWarning() {
+        if(discoveryVisible && BrewSession.get(this).isRecording()) android.widget.Toast.makeText(this,
+            "秤计时未确认 · 手表继续记录",android.widget.Toast.LENGTH_SHORT).show();
+    }
     private boolean awaitingOrReceivingFrames() { return phase==Phase.FIRST_FRAME || phase==Phase.LIVE; }
     private void pauseIdleLink(boolean allowWristSleep) {
         if (allowWristSleep && phase==Phase.LIVE && (retainedWhileAsleep || (power!=null && !power.isInteractive()))) {
@@ -265,6 +317,28 @@ public final class ScaleService extends Service {
                 publish("已订阅，等待读数");
             });
         }
+        @Override public void onCharacteristicWrite(BluetoothGatt g,BluetoothGattCharacteristic c,int status) {
+            dispatch(()->{
+                if(g!=gatt || c!=timerCharacteristic || timerWrite==0) return;
+                main.removeCallbacks(timerTimeout);
+                int finished=timerWrite;
+                timerWrite=0;
+                Log.i(TAG,"scale command="+finished+" GATT status="+status);
+                if(finished==TARE) {
+                    // Avoid taking the old, pre-tare notification as the virtual-tare baseline.
+                    tareAfter=SystemClock.elapsedRealtime()+250;
+                    if(status!=BluetoothGatt.GATT_SUCCESS) tareWarning();
+                } else if(finished==RESET_TIMER) {
+                    if(timerOwned && (status!=BluetoothGatt.GATT_SUCCESS || !BrewSession.get(ScaleService.this).isRecording() ||
+                        !stats.fresh(SystemClock.elapsedRealtime()) || !writeScaleCommand(START_TIMER))) { timerOwned=false; timerWarning(); }
+                } else if(finished==START_TIMER) {
+                    boolean stop=stopAfterStart;
+                    stopAfterStart=false;
+                    if(status!=BluetoothGatt.GATT_SUCCESS) { timerOwned=false; timerWarning(); }
+                    else if(stop && !BrewSession.get(ScaleService.this).isRecording()) writeScaleCommand(STOP_TIMER);
+                }
+            });
+        }
         @SuppressWarnings("deprecation")
         @Override public void onCharacteristicChanged(BluetoothGatt g,BluetoothGattCharacteristic c) {
             if (Build.VERSION.SDK_INT>=33) return;
@@ -283,12 +357,38 @@ public final class ScaleService extends Service {
         BluetoothGattDescriptor d=c==null?null:c.getDescriptor(CCCD);
         if (d==null || (c.getProperties()&BluetoothGattCharacteristic.PROPERTY_NOTIFY)==0) { finish("不是支持的 BOOKOO 秤"); return; }
         if (!g.setCharacteristicNotification(c,true)) { finish("无法启用重量通知"); return; }
-        // The only GATT write is the standard notification subscription descriptor.
+        timerCharacteristic=s.getCharacteristic(TIMER);
+        // Discovery only subscribes; FF12 stays untouched until an explicit Start or Tare.
         boolean ok;
         phase=Phase.CCCD;
         if (Build.VERSION.SDK_INT>=33) ok=g.writeDescriptor(d,BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)==BluetoothStatusCodes.SUCCESS;
         else { d.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE); ok=g.writeDescriptor(d); }
         if (!ok) finish("无法订阅重量通知");
+    }
+    @SuppressWarnings("deprecation")
+    private boolean writeScaleCommand(int command) {
+        if(finishing || gatt==null || phase!=Phase.LIVE || timerCharacteristic==null || timerWrite!=0 ||
+                (command!=TARE && command!=START_TIMER && command!=STOP_TIMER && command!=RESET_TIMER) ||
+                candidatePeer==null || !candidatePeer.equals(verifiedPeer)) return false;
+        int props=timerCharacteristic.getProperties();
+        int type=(props&BluetoothGattCharacteristic.PROPERTY_WRITE)!=0?BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT:
+            (props&BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE)!=0?BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE:0;
+        if(type==0) return false;
+        byte[] frame={3,10,(byte)command,0,0,(byte)(3^10^command)};
+        try {
+            boolean started;
+            if(Build.VERSION.SDK_INT>=33) started=gatt.writeCharacteristic(timerCharacteristic,frame,type)==BluetoothStatusCodes.SUCCESS;
+            else {
+                timerCharacteristic.setWriteType(type);
+                started=timerCharacteristic.setValue(frame) && gatt.writeCharacteristic(timerCharacteristic);
+            }
+            if(started) {
+                timerWrite=command;
+                // A lost callback must not permit a new operation to consume a stale completion.
+                main.postDelayed(timerTimeout,4000);
+            }
+            return started;
+        } catch(RuntimeException failure) { return false; }
     }
     private static boolean isWeightCharacteristic(BluetoothGattCharacteristic c) {
         return c!=null && WEIGHT.equals(c.getUuid()) && c.getService()!=null && SERVICE.equals(c.getService().getUuid());
@@ -319,6 +419,7 @@ public final class ScaleService extends Service {
             if (stats.count>0 && stats.wasDark!=dark) Log.i(TAG,"interactive="+!dark+" "+stats.report(at));
             stats.accept(at,dark);
             reading=sample;
+            if(tareAfter>=0 && at>=tareAfter) tareAfter=-1;
             try { BrewSession.get(this).sample(at,sample.grams,sample.flow); }
             catch (Exception saveFailure) { MainActivity.sampleWriteFailed=true; }
             if (lastPoint>=0 && at-lastPoint>Telemetry.STALE_MS) appendPoint(Float.NaN);

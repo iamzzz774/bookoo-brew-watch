@@ -55,6 +55,33 @@ public final class BrewIntegrationHarness extends Instrumentation {
                 for(byte b:digest) hash.append(String.format(java.util.Locale.ROOT,"%02x",b&255));
                 out.putString("stream","\nHistory readback: cups="+history.length()+" pending="+store.pending().length()
                     +" draft="+store.hasDraft()+" sha256="+hash+". No network.\n");
+            } else if ("activeProtection".equals(mode)) {
+                stage="isolated active protection";
+                final String name="brew-protection-fixture.db";
+                if(!"OWW261".equals(android.os.Build.MODEL)) throw new AssertionError("wrong target");
+                if(!app.getSystemService(android.os.PowerManager.class).isInteractive()) throw new AssertionError("display not interactive");
+                java.lang.reflect.Field lock=BrewSession.class.getDeclaredField("brewScreen");
+                lock.setAccessible(true);
+                Throwable[] failure={null};
+                try(BrewStore store=new BrewStore(app,name)) {
+                    BrewSession session=new BrewSession(store);
+                    runOnMainSync(()->{
+                        try {
+                            long start=android.os.SystemClock.elapsedRealtime();
+                            session.begin(new String(new char[64]).replace('\0','a'),null,15,92,"V60",0,1795740300000L,start);
+                            session.armPourAlerts(app,start);
+                            android.os.PowerManager.WakeLock held=(android.os.PowerManager.WakeLock)lock.get(session);
+                            if(held==null || !held.isHeld()) throw new AssertionError("brew wakelock not held");
+                            session.discardActive();
+                            if(held.isHeld() || lock.get(session)!=null || store.hasDraft()) throw new AssertionError("brew protection not released");
+                            if(!app.getSystemService(android.os.Vibrator.class).hasVibrator()) throw new AssertionError("no vibrator");
+                            PourAlerts.vibrate(app);
+                        } catch(Throwable e) { failure[0]=e; }
+                        finally { if(session.isRecording()) session.discardActive(); }
+                    });
+                    if(failure[0]!=null) throw failure[0];
+                } finally { app.deleteDatabase(name); }
+                out.putString("stream","\nX3 active screen lock acquired and released; vibrator available, preview requested. No scale commands, network, or production brew data.\n");
             } else if ("verifyEquipment".equals(mode)) {
                 stage="read-only equipment endpoint";
                 CloudClient.Config config=CloudSettings.load(app);

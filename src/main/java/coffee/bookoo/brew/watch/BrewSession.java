@@ -16,6 +16,8 @@ public final class BrewSession {
     private static BrewSession shared;
     private final BrewStore store;
     private Active active;
+    private PourAlerts alerts;
+    private android.os.PowerManager.WakeLock brewScreen;
 
     public static synchronized BrewSession get(Context context) {
         if (shared == null) shared = new BrewSession(new BrewStore(context));
@@ -27,6 +29,32 @@ public final class BrewSession {
     }
 
     public BrewStore store() { return store; }
+
+    synchronized void armPourAlerts(Context context,long start) {
+        if(active==null || active.startedMono!=start || active.alertsArmed) return;
+        active.alertsArmed=true;
+        if(alerts==null) alerts=new PourAlerts(context);
+        alerts.start(start);
+        if("OWW261".equalsIgnoreCase(android.os.Build.MODEL)) holdBrewScreen(context);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void holdBrewScreen(Context context) {
+        android.os.PowerManager power=context.getSystemService(android.os.PowerManager.class);
+        if(power==null || !power.isInteractive()) return;
+        try {
+            brewScreen=power.newWakeLock(android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK,"BookooBrew:ActiveBrew");
+            brewScreen.setReferenceCounted(false);
+            brewScreen.acquire(BrewStore.MAX_DURATION_MS);
+        } catch(RuntimeException denied) { brewScreen=null; }
+    }
+    private void stopBrewEffects() {
+        if(alerts!=null) alerts.stop();
+        if(brewScreen!=null) {
+            if(brewScreen.isHeld()) brewScreen.release();
+            brewScreen=null;
+        }
+    }
 
     public synchronized void begin(String scope, JSONObject bean, double doseG, int tempC, String dripper,
                                    double baselineG, long wallMs, long monotonicMs) {
@@ -102,6 +130,7 @@ public final class BrewSession {
         }
         store.sealDraft(cup);
         active = null;
+        stopBrewEffects();
         return cup;
     }
 
@@ -114,6 +143,7 @@ public final class BrewSession {
         if (active == null) return;
         store.discardDraft(active.id);
         active = null;
+        stopBrewEffects();
     }
 
     public synchronized void discardInterrupted() {
@@ -170,6 +200,7 @@ public final class BrewSession {
         final long startedMono;
         final ArrayList<BrewStore.Point> points = new ArrayList<>();
         int journaled;
+        boolean alertsArmed;
 
         Active(String id, JSONObject header, double baseline, long startedMono) {
             this.id = id;

@@ -21,7 +21,7 @@ W=$(mktemp -d "${BREW_TEST_SCRATCH:-$ROOT/build/test-tmp}/bookoo-watch-scale.XXX
 trap 'rm -rf "$W"' EXIT
 mkdir "$W/src" "$W/classes" "$W/dex" "$W/testclasses"
 SOURCE="$ROOT/src/main/java/coffee/bookoo/brew/watch"
-for file in ScaleService ScaleRetry Telemetry BrewSession BrewStore Mt80Selection Mt80Detector Mt80Protocol WatchStock CloudClient EquipmentPresets; do cp "$SOURCE/$file.java" "$W/src/"; done
+for file in ScaleService ScaleRetry Telemetry BrewSession BrewStore PourAlerts Mt80Selection Mt80Detector Mt80Protocol WatchStock CloudClient EquipmentPresets; do cp "$SOURCE/$file.java" "$W/src/"; done
 cp "$ROOT/tests/ScalePhoneConnectionTest.java" "$ROOT/tests/ScaleRetryTest.java" "$ROOT/tests/TelemetryTest.java" "$W/"
 # Only the scale service's UI endpoints are stand-ins. Do not build unrelated app sources.
 printf '%s\n' 'package coffee.bookoo.brew.watch;' 'public final class MainActivity extends android.app.Activity { static boolean sampleWriteFailed; }' > "$W/src/MainActivity.java"
