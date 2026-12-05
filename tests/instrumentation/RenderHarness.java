@@ -14,12 +14,13 @@ import org.json.JSONObject;
 
 /** Local-only instrumented render; fixtures never touch BLE, notes or persistence. */
 public final class RenderHarness extends Instrumentation {
-    private boolean holdModal, exitOnly, reminderLabelOnly;
+    private boolean holdModal, exitOnly, reminderLabelOnly, brewDimOnly;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
         holdModal=args.getBoolean("holdModal") || "true".equals(args.getString("holdModal"));
         exitOnly="true".equals(args.getString("exitOnly"));
         reminderLabelOnly="true".equals(args.getString("reminderLabelOnly"));
+        brewDimOnly="true".equals(args.getString("brewDimOnly"));
         start();
     }
     @Override public void onStart() {
@@ -29,6 +30,12 @@ public final class RenderHarness extends Instrumentation {
         try {
             Intent i=new Intent(getTargetContext(),MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             MainActivity a=(MainActivity) startActivitySync(i);
+            if (brewDimOnly) {
+                verifyBrewDim(a);
+                result.putString("stream","\nPASS: X3 focused with dim brightness and keep-on beyond system timeout; touch and finish restore brightness and title. Isolated database.\n");
+                finish(Activity.RESULT_OK,result);
+                return;
+            }
             if (reminderLabelOnly) {
                 runOnMainSync(()->{
                     try {
@@ -228,6 +235,61 @@ public final class RenderHarness extends Instrumentation {
                 SystemClock.sleep(500);
             }
         } finally { runOnMainSync(()->{if(dialog[0]!=null)dialog[0].dismiss();a.finish();}); }
+    }
+    private void verifyBrewDim(MainActivity a) throws Throwable {
+        boolean[] focused={false};
+        for (int i=0;i<24 && !focused[0];i++) {
+            runOnMainSync(()->focused[0]=a.hasWindowFocus());
+            if (!focused[0]) SystemClock.sleep(250);
+        }
+        if (!focused[0]) { runOnMainSync(a::finish); throw new AssertionError("watch UI blocked the test window"); }
+        String db="brew-dim-instrumentation-fixture.db";
+        Field field=MainActivity.class.getDeclaredField("session"); field.setAccessible(true);
+        Method dashboard=MainActivity.class.getDeclaredMethod("showDashboard"); dashboard.setAccessible(true);
+        BrewSession prior=(BrewSession)field.get(a);
+        if (prior.isRecording() || prior.store().hasDraft() || ScaleService.active) throw new AssertionError("busy");
+        Throwable[] failure={null};
+        float[] brightness={-1f};
+        String[] title={null};
+        try (BrewStore store=new BrewStore(a,db)) {
+            BrewSession fixture=new BrewSession(store);
+            try {
+                runOnMainSync(()->{
+                    try {
+                        brightness[0]=a.getWindow().getAttributes().screenBrightness;
+                        title[0]=a.getWindow().getAttributes().getTitle().toString();
+                        field.set(a,fixture);
+                        fixture.begin(new String(new char[64]).replace('\0','a'), null,15,92,"V60",0,
+                            System.currentTimeMillis(),SystemClock.elapsedRealtime());
+                        dashboard.invoke(a);
+                    } catch(Throwable ex) { failure[0]=ex; }
+                });
+                if (failure[0]!=null) throw failure[0];
+                SystemClock.sleep(MainActivity.BREW_DIM_DELAY_MS+2000);
+                runOnMainSync(()->{
+                    try {
+                        WindowManager.LayoutParams attrs=a.getWindow().getAttributes();
+                        if (!a.hasWindowFocus() || !a.getSystemService(PowerManager.class).isInteractive()
+                            || (attrs.flags & WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)==0
+                            || attrs.screenBrightness!=MainActivity.BREW_DIM_BRIGHTNESS
+                            || !MainActivity.X3_BREW_WINDOW_TITLE.contentEquals(attrs.getTitle()))
+                            throw new AssertionError("dim focus="+a.hasWindowFocus()+" brightness="+attrs.screenBrightness+" title="+attrs.getTitle());
+                        a.onUserInteraction();
+                        if(a.getWindow().getAttributes().screenBrightness!=brightness[0]) throw new AssertionError("touch did not restore brightness");
+                        fixture.discardActive(); dashboard.invoke(a);
+                        if(!title[0].contentEquals(a.getWindow().getAttributes().getTitle()) || store.hasDraft())
+                            throw new AssertionError("recording title or draft was not cleared");
+                    } catch(Throwable ex) { failure[0]=ex; }
+                });
+                if(failure[0]!=null) throw failure[0];
+            } finally {
+                runOnMainSync(()->{
+                    try { if(fixture.isRecording()) fixture.discardActive(); field.set(a,prior); }
+                    catch(Exception ex) { throw new IllegalStateException(ex); }
+                    finally { a.finish(); }
+                });
+            }
+        } finally { a.deleteDatabase(db); }
     }
     private void assertForegroundScreenPolicy(MainActivity a) {
         int keep=WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;

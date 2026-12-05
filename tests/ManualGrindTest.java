@@ -23,6 +23,55 @@ public class ManualGrindTest {
     @Before public void setup() { MainActivity.suppressDiscoveryForFixture=true; }
     @After public void cleanup() { MainActivity.suppressDiscoveryForFixture=false; }
 
+    @Test public void activeBrewDimsWithoutClearingKeepOnAndRestoresBrightness() throws Exception {
+        org.robolectric.shadows.ShadowBuild.setModel("OWW261");
+        try(org.robolectric.android.controller.ActivityController<MainActivity> c=Robolectric.buildActivity(MainActivity.class).setup()) {
+            MainActivity a=c.get();
+            BrewSession session=BrewSession.get(a);
+            Method dashboard=MainActivity.class.getDeclaredMethod("showDashboard"); dashboard.setAccessible(true);
+            org.robolectric.shadows.ShadowLooper loop=org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper());
+            java.time.Duration delay=java.time.Duration.ofMillis(MainActivity.BREW_DIM_DELAY_MS);
+            int keep=android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+            float original=a.getWindow().getAttributes().screenBrightness;
+            String originalTitle=a.getWindow().getAttributes().getTitle().toString();
+            assertNotEquals(MainActivity.X3_BREW_WINDOW_TITLE,originalTitle);
+            loop.idleFor(delay);
+            assertEquals(original,a.getWindow().getAttributes().screenBrightness,0f);
+            try {
+                session.begin(new String(new char[64]).replace('\0','a'),null,15,92,"V60",0,
+                    System.currentTimeMillis(),android.os.SystemClock.elapsedRealtime());
+                dashboard.invoke(a);
+                loop.idleFor(delay.minusMillis(1000));
+                assertEquals(MainActivity.X3_BREW_WINDOW_TITLE,a.getWindow().getAttributes().getTitle().toString());
+                assertEquals(MainActivity.X3_BREW_WINDOW_TITLE,a.shortBrewPrompt(false,null,null)
+                    .getWindow().getAttributes().getTitle().toString());
+                assertEquals(original,a.getWindow().getAttributes().screenBrightness,0f);
+                loop.idleFor(java.time.Duration.ofMillis(1000));
+                assertEquals(MainActivity.BREW_DIM_BRIGHTNESS,a.getWindow().getAttributes().screenBrightness,0f);
+                assertEquals(keep,a.getWindow().getAttributes().flags & keep);
+                a.onUserInteraction();
+                assertEquals(original,a.getWindow().getAttributes().screenBrightness,0f);
+                loop.idleFor(delay);
+                c.pause();
+                assertEquals(originalTitle,a.getWindow().getAttributes().getTitle().toString());
+                assertEquals(original,a.getWindow().getAttributes().screenBrightness,0f);
+                loop.idleFor(delay);
+                assertEquals(original,a.getWindow().getAttributes().screenBrightness,0f);
+                c.resume();
+                assertEquals(MainActivity.X3_BREW_WINDOW_TITLE,a.getWindow().getAttributes().getTitle().toString());
+                loop.idleFor(delay);
+                assertEquals(MainActivity.BREW_DIM_BRIGHTNESS,a.getWindow().getAttributes().screenBrightness,0f);
+            } finally {
+                if (session.isRecording()) session.discardActive();
+                dashboard.invoke(a);
+            }
+            assertEquals(originalTitle,a.getWindow().getAttributes().getTitle().toString());
+            assertEquals(original,a.getWindow().getAttributes().screenBrightness,0f);
+            loop.idleFor(delay);
+            assertEquals(original,a.getWindow().getAttributes().screenBrightness,0f);
+        }
+    }
+
     @Test public void choosesAndRemembersEachGrinderAndCancelsDraft() throws Exception {
         try(org.robolectric.android.controller.ActivityController<MainActivity> controller=Robolectric.buildActivity(MainActivity.class).setup()) {
             MainActivity a=controller.get();

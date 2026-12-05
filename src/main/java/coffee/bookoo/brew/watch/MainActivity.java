@@ -48,6 +48,21 @@ public final class MainActivity extends Activity {
     static boolean sampleWriteFailed;
     static boolean suppressDiscoveryForFixture;
     private boolean foreground;
+    static final long BREW_DIM_DELAY_MS=10_000;
+    static final float BREW_DIM_BRIGHTNESS=0.12f;
+    // OWW261's wrist-down controller recognizes this focused-window hint.
+    static final String X3_BREW_WINDOW_TITLE="TITLE_KEEP_SCREEN_ON";
+    private Float previousBrightness;
+    private CharSequence previousWindowTitle;
+    private final Runnable dimBrewDisplay=()->{
+        if (!foreground || !session.isRecording()) return;
+        WindowManager.LayoutParams attrs=getWindow().getAttributes();
+        if (previousBrightness==null) previousBrightness=attrs.screenBrightness;
+        // Never raise an already lower explicit window brightness.
+        attrs.screenBrightness=previousBrightness>=0f ? Math.min(previousBrightness,BREW_DIM_BRIGHTNESS)
+            : BREW_DIM_BRIGHTNESS;
+        getWindow().setAttributes(attrs);
+    };
     private long connectCheckAt;
     private long launchPendingUntil;
     private boolean connectPermissionPending;
@@ -101,6 +116,8 @@ public final class MainActivity extends Activity {
     private void showDashboard() {
         pageBack=null;
         boolean live=session.isRecording();
+        if (livePage!=live) scheduleBrewDim();
+        updateBrewWindowTitle();
         if (!live) refreshDraftState();
         if(!live && deferredEquipment) { deferredEquipment=false; readEquipment(true); }
         if (livePage!=live) { dashboard=null; livePage=live; }
@@ -600,8 +617,14 @@ public final class MainActivity extends Activity {
         WatchForm.showPrompt(this,shortBrewPrompt(session.sampleCount()>=2,discard,this::saveCup));
     }
     Dialog shortBrewPrompt(boolean canSave,Runnable discard,Runnable save) {
-        return canSave ? WatchForm.prompt(this,"冲煮时间较短",new String[]{"继续","放弃","保存"},null,discard,save)
+        Dialog dialog=canSave ? WatchForm.prompt(this,"冲煮时间较短",new String[]{"继续","放弃","保存"},null,discard,save)
             : WatchForm.prompt(this,"采样不足",new String[]{"继续","放弃"},null,discard);
+        if (session.isRecording() && isMainlandX3()) {
+            WindowManager.LayoutParams attrs=dialog.getWindow().getAttributes();
+            attrs.setTitle(X3_BREW_WINDOW_TITLE);
+            dialog.getWindow().setAttributes(attrs);
+        }
+        return dialog;
     }
     private void saveCup() {
         try {
@@ -747,6 +770,8 @@ public final class MainActivity extends Activity {
         // Applies to the visible app, even before a scale is connected.
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         foreground=true;
+        updateBrewWindowTitle();
+        scheduleBrewDim();
         if(session.isRecording() && !dashboardVisible) showDashboard();
         if (!session.isRecording()) refreshDraftState();
         if (!session.isRecording() && !suppressDiscoveryForFixture) readEquipment(false);
@@ -761,6 +786,8 @@ public final class MainActivity extends Activity {
         clearExitSwipe();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         foreground=false;
+        updateBrewWindowTitle();
+        scheduleBrewDim();
         if(session.isRecording()) {
             PowerManager power=getSystemService(PowerManager.class);
             android.util.Log.i(ScaleService.TAG,"live UI paused; interactive="+(power!=null && power.isInteractive()));
@@ -769,6 +796,35 @@ public final class MainActivity extends Activity {
         if (!session.isRecording() && grinder!=null) { grinderRequested=false; grinder.close(); }
         main.removeCallbacks(pulse);
         super.onPause();
+    }
+    @Override public void onUserInteraction() {
+        super.onUserInteraction();
+        scheduleBrewDim();
+    }
+    private static boolean isMainlandX3() { return "OWW261".equalsIgnoreCase(Build.MODEL); }
+    private void updateBrewWindowTitle() {
+        if (!isMainlandX3()) return;
+        boolean protect=foreground && session.isRecording();
+        if (protect==(previousWindowTitle!=null)) return;
+        WindowManager.LayoutParams attrs=getWindow().getAttributes();
+        if (protect) {
+            previousWindowTitle=attrs.getTitle().toString();
+            attrs.setTitle(X3_BREW_WINDOW_TITLE);
+        } else {
+            attrs.setTitle(previousWindowTitle);
+            previousWindowTitle=null;
+        }
+        getWindow().setAttributes(attrs);
+    }
+    private void scheduleBrewDim() {
+        main.removeCallbacks(dimBrewDisplay);
+        if (previousBrightness!=null) {
+            WindowManager.LayoutParams attrs=getWindow().getAttributes();
+            attrs.screenBrightness=previousBrightness;
+            getWindow().setAttributes(attrs);
+            previousBrightness=null;
+        }
+        if (foreground && session!=null && session.isRecording()) main.postDelayed(dimBrewDisplay,BREW_DIM_DELAY_MS);
     }
     @Override protected void onUserLeaveHint() {
         // HOME is a deliberate exit, not a wrist-off transition.
