@@ -39,8 +39,11 @@ final class WatchNote {
     static JSONObject build(JSONObject cup) throws JSONException {
         try {
             Prepared prepared = prepare(cup);
-            String image = render(prepared);
-            JSONObject note = prepared.note.put("image", image).put("images", new JSONArray().put(image));
+            JSONObject note=prepared.note;
+            if (!cup.optBoolean("timerOnly")) {
+                String image=render(prepared);
+                note.put("image",image).put("images",new JSONArray().put(image));
+            }
             // Android's JSONObject.toString() returns null on encoding failure.
             if (note.toString() == null) throw new JSONException("Cannot serialize watch note");
             return note;
@@ -90,6 +93,8 @@ final class WatchNote {
         Object partialValue = cup.get("partial");
         if (!(partialValue instanceof Boolean)) throw new JSONException("Invalid partial flag");
         boolean partial = (Boolean) partialValue;
+        boolean timerOnly=cup.optBoolean("timerOnly");
+        if(timerOnly && (partial || cup.getJSONArray("samples").length()!=0)) throw new JSONException("Invalid timer cup");
         List<Sample> samples = clean(cup.getJSONArray("samples"), elapsedMs);
 
         Double yield = partial ? null : endYield(samples, elapsedMs);
@@ -112,6 +117,7 @@ final class WatchNote {
         if (temperature != null) params.put("temp", temperature);
 
         StringBuilder notes = new StringBuilder("BOOKOO 手冲");
+        if(timerOnly) notes.append("（仅计时）");
         if (partial) notes.append("（手表记录不完整）");
         if (temperature != null || !dripper.isEmpty()) {
             notes.append('\n');
@@ -130,8 +136,10 @@ final class WatchNote {
             }
             if (count != 0) notes.append("\n平均流速 ").append(decimal(round1(sum / count))).append(" g/s");
         }
-        notes.append('\n').append(water == null ? "出液未确认" : "出液 " + water)
-                .append(" / ").append(minutesSeconds(totalTime));
+        notes.append('\n');
+        if(timerOnly) notes.append("用时 ");
+        else notes.append(water == null ? "出液未确认" : "出液 " + water).append(" / ");
+        notes.append(minutesSeconds(totalTime));
         if (ratio != null) notes.append(" / ").append(ratio);
         JSONObject grinder=cup.optJSONObject("grinderRecord");
         String grinderName=optionalText(cup,"grinderName");
@@ -164,6 +172,7 @@ final class WatchNote {
                 .put("equipment", EQUIPMENT).put("method", METHOD).put("bookoo", bookoo)
                 .put("params", params).put("rating", 0).put("taste", new JSONObject())
                 .put("notes", notes.toString());
+        if(timerOnly) { bookoo.remove("scale"); bookoo.put("timerOnly",true); note.remove("equipment"); }
         if(grinder!=null) {
             note.put("grinderRecord",grinder);
             String status=grinder.has("snapshotId") || !grinder.has("eventId") ? "snapshot":"complete";

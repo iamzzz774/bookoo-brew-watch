@@ -181,6 +181,25 @@ public class ScalePhoneConnectionTest {
             assertEquals(3,fake.timerWrites.size());
         } finally { brew.discardActive(); }
     }
+    @Test public void timerOnlyReleasesTheScaleWithoutSendingCommands() {
+        Runnable lateFrame=runningScale();
+        GattFixture fake=Shadow.extract(liveGatt);
+        ScaleService svc=controller.get();
+        BrewSession brew=BrewSession.get(svc);
+        long begin=android.os.SystemClock.elapsedRealtime();
+        brew.begin(BrewStore.LOCAL_TIMER_SCOPE,null,15,92,"V60","手摇磨豆机",123,0,1_790_000_000_000L,begin,false,true);
+        try {
+            assertFalse(ScaleService.startCupTimer(svc));
+            assertFalse(ScaleService.canTare(svc));
+            ScaleService.disconnectForTimerOnly();
+            lateFrame.run();
+            assertFalse(ScaleService.active);
+            assertEquals(0,brew.sampleCount());
+            assertTrue(brew.finish(begin+1200).optBoolean("timerOnly"));
+            ScaleService.stopCupTimer(svc);
+            assertTrue(fake.timerWrites.isEmpty());
+        } finally { brew.discardActive(); }
+    }
     @Test public void tareOnlyOnFreshIdleLinkAndWaitsForPostTareTelemetry() {
         Runnable frame=runningScale();
         GattFixture fake=Shadow.extract(liveGatt);

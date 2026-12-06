@@ -116,6 +116,7 @@ public final class BrewStore implements AutoCloseable {
     public synchronized JSONArray pending() {
         return cups(false);
     }
+    static final String LOCAL_TIMER_SCOPE="local-timer";
 
     /** Newest-first, including pending and acknowledged cups; adds an uploaded boolean. */
     public synchronized JSONArray history() {
@@ -221,7 +222,7 @@ public final class BrewStore implements AutoCloseable {
                     put(row.cup, "uploaded", row.uploaded);
                     if(stockEligible(row.cup)) put(row.cup,"stockState",row.stockState);
                 }
-                result.put(row.cup);
+                if(includeUploaded || !LOCAL_TIMER_SCOPE.equals(row.cup.optString("scope"))) result.put(row.cup);
             }
         }
         return result;
@@ -544,7 +545,7 @@ public final class BrewStore implements AutoCloseable {
     private static JSONObject canonicalHeader(JSONObject json, int fields) {
         require(json != null && json.length() == fields+(fields==10 && json.has("grinderRecord")?1:0)
             +(json.has("grinderName")?1:0)+(json.has("grindTicks")?1:0)
-            +(json.has("deductStock")?1:0), "Unexpected brew fields");
+            +(json.has("deductStock")?1:0)+(json.has("timerOnly")?1:0), "Unexpected brew fields");
         Object rawBean=field(json,"bean");
         JSONObject bean=rawBean==JSONObject.NULL?null:canonicalBean(object(rawBean),true);
         JSONObject result=header(cupId(field(json, "id")), scope(field(json, "scope")),
@@ -555,6 +556,12 @@ public final class BrewStore implements AutoCloseable {
                 bean,
                 json.has("grinderName")?text(field(json,"grinderName"),80,false,"grinder name"):null,
                 json.has("grindTicks")?checkedGrind(field(json,"grindTicks")):null);
+        if(json.has("timerOnly")) {
+            require(Boolean.TRUE.equals(field(json,"timerOnly")),"Invalid timer mode");
+            put(result,"timerOnly",true);
+        }
+        if(LOCAL_TIMER_SCOPE.equals(result.optString("scope")))
+            require(result.optBoolean("timerOnly") && bean==null && !json.has("deductStock"),"Invalid local timer");
         if(json.has("deductStock")) {
             require(bean!=null && Boolean.TRUE.equals(field(json,"deductStock")),"Invalid inventory option");
             put(result,"deductStock",true);
@@ -575,7 +582,9 @@ public final class BrewStore implements AutoCloseable {
         Object partial = field(json, "partial");
         require(partial instanceof Boolean, "Invalid partial flag");
         JSONArray data = array(field(json, "samples"));
-        require(data.length() >= 2 && data.length() <= MAX_SAMPLES, "Invalid cup sample count");
+        boolean timerOnly=result.optBoolean("timerOnly");
+        require(timerOnly ? data.length()==0 && !(Boolean)partial : data.length()>=2 && data.length()<=MAX_SAMPLES,
+                "Invalid cup sample count");
         JSONArray clean = new JSONArray();
         long previous = -INTERVAL_MS;
         for (int i = 0; i < data.length(); i++) {
@@ -586,7 +595,7 @@ public final class BrewStore implements AutoCloseable {
             clean.put(sample(point));
             previous = point.ms;
         }
-        require((Boolean) partial ? elapsed == previous : elapsed - previous <= Telemetry.STALE_MS,
+        require(timerOnly || ((Boolean) partial ? elapsed == previous : elapsed - previous <= Telemetry.STALE_MS),
                 "Invalid cup sample ending");
         put(result, "elapsedMs", elapsed);
         put(result, "samples", clean);

@@ -23,6 +23,70 @@ public class ManualGrindTest {
     @Before public void setup() { MainActivity.suppressDiscoveryForFixture=true; }
     @After public void cleanup() { MainActivity.suppressDiscoveryForFixture=false; }
 
+    @Test public void homeCentersRecipeWithoutPermanentTimerHint() throws Exception {
+        try(org.robolectric.android.controller.ActivityController<MainActivity> c=Robolectric.buildActivity(MainActivity.class).setup()) {
+            View home=content(c.get());
+            TextView recipe=home.findViewWithTag("recipe-summary");
+            assertNotNull(recipe);
+            assertNull(findPrefix(home,"长按左键"));
+            assertTrue(recipe.getText().toString().contains("℃"));
+            assertTrue(recipe.isClickable());
+            for(int width:new int[]{360,400,466}) {
+                int spec=View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY);
+                home.measure(spec,spec); home.layout(0,0,width,width);
+                assertEquals(Math.round(width*160/233f),recipe.getTop());
+                assertEquals(Math.round(width*26/233f),recipe.getHeight());
+                assertEquals(android.view.Gravity.CENTER_VERTICAL,recipe.getGravity() & android.view.Gravity.VERTICAL_GRAVITY_MASK);
+                android.text.Layout line=recipe.getLayout();
+                assertNotNull(line);
+                assertEquals(1,line.getLineCount());
+                assertEquals(0,line.getEllipsisCount(0));
+                float inkCenter=recipe.getBaseline()+(line.getLineAscent(0)+line.getLineDescent(0))/2f;
+                assertEquals(recipe.getHeight()/2f,inkCenter,1.5f);
+            }
+            assertTrue(home.findViewWithTag("arc-action").isLongClickable());
+        }
+    }
+
+    @Test public void longPressLeftWithoutScaleSavesTimerOnlyAndNeverFabricatesMeasurements() throws Exception {
+        try(org.robolectric.android.controller.ActivityController<MainActivity> c=Robolectric.buildActivity(MainActivity.class).setup()) {
+            MainActivity a=c.get();
+            BrewSession session=BrewSession.get(a);
+            Field dripper=MainActivity.class.getDeclaredField("dripper"); dripper.setAccessible(true);
+            dripper.set(a,"Fixture V60");
+            Field grinder=MainActivity.class.getDeclaredField("grinderChoice"); grinder.setAccessible(true);
+            grinder.set(a,"Fixture grinder");
+            View left=content(a).findViewWithTag("arc-action");
+            assertNotNull(left);
+            left.performClick();
+            assertFalse(session.isRecording());
+            assertTrue(left.performLongClick());
+            assertTrue(session.isTimerOnly());
+            assertNotNull(find(content(a),"仅计时",false));
+            assertNull(find(content(a),"流速 · g/s",false));
+            session.sample(android.os.SystemClock.elapsedRealtime()+1000,999,50);
+            assertEquals(0,session.sampleCount());
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(8));
+            find(content(a),"结束",false).performClick();
+            android.app.Dialog dialog=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+            find(dialog.getWindow().getDecorView(),"保存",false).performClick();
+            assertFalse(session.isRecording());
+            assertFalse(session.store().hasDraft());
+            assertEquals(0,session.store().pending().length());
+            JSONObject cup=session.store().history().getJSONObject(0);
+            assertTrue(cup.getBoolean("timerOnly"));
+            assertFalse(cup.getBoolean("partial"));
+            assertTrue(cup.getLong("elapsedMs")>=8000);
+            assertEquals("Fixture V60",cup.getString("dripper"));
+            assertEquals("Fixture grinder",cup.getString("grinderName"));
+            JSONObject note=WatchNote.build(cup);
+            assertEquals(8,note.getLong("totalTime"));
+            assertFalse(note.has("image")); assertFalse(note.has("images"));
+            assertFalse(note.getJSONObject("params").has("water"));
+            assertFalse(note.getJSONObject("params").has("ratio"));
+        }
+    }
+
     @Test public void activeBrewDimsWithoutClearingKeepOnAndRestoresBrightness() throws Exception {
         org.robolectric.shadows.ShadowBuild.setModel("OWW261");
         try(org.robolectric.android.controller.ActivityController<MainActivity> c=Robolectric.buildActivity(MainActivity.class).setup()) {

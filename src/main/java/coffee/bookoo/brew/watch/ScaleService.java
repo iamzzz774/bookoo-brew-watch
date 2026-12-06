@@ -55,6 +55,9 @@ public final class ScaleService extends Service {
         retry.disconnect();
         if (current!=null) current.finish("未连接");
     }
+    static void disconnectForTimerOnly() {
+        if (current!=null) current.finish("未连接");
+    }
     static void restartStaleLink() {
         if (current!=null && current.awaitingOrReceivingFrames() && !current.stats.fresh(SystemClock.elapsedRealtime())) {
             current.finish("未连接");
@@ -84,7 +87,7 @@ public final class ScaleService extends Service {
     }
     static boolean startCupTimer(Context context) {
         ScaleService s=current;
-        if(s==null || !BrewSession.get(context).isRecording() || s.timerOwned ||
+        if(s==null || !BrewSession.get(context).isRecording() || BrewSession.get(context).isTimerOnly() || s.timerOwned ||
                 !s.stats.fresh(SystemClock.elapsedRealtime()) || !s.writeScaleCommand(RESET_TIMER)) return false;
         s.timerOwned=true;
         return true;
@@ -172,7 +175,7 @@ public final class ScaleService extends Service {
     @Override public int onStartCommand(Intent i,int flags,int id) {
         if (i!=null && STOP.equals(i.getAction())) { disconnectByUser(this); if (!active) stopSelf(); return START_NOT_STICKY; }
         if (active || finishing) return START_NOT_STICKY;
-        if (i==null || !discoveryVisible || retry.paused()) { stopSelf(); return START_NOT_STICKY; }
+        if (i==null || !discoveryVisible || retry.paused() || BrewSession.get(this).isTimerOnly()) { stopSelf(); return START_NOT_STICKY; }
         active=true;
         current=this;
         try {

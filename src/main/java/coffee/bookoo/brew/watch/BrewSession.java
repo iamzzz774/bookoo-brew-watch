@@ -73,13 +73,21 @@ public final class BrewSession {
 
     synchronized void begin(String scope,JSONObject bean,double doseG,int tempC,String dripper,
                             String grinderName,Integer grindTicks,double baselineG,long wallMs,long monotonicMs,boolean deductStock) {
+        begin(scope,bean,doseG,tempC,dripper,grinderName,grindTicks,baselineG,wallMs,monotonicMs,deductStock,false);
+    }
+
+    synchronized void begin(String scope,JSONObject bean,double doseG,int tempC,String dripper,
+                            String grinderName,Integer grindTicks,double baselineG,long wallMs,long monotonicMs,boolean deductStock,boolean timerOnly) {
         if (active != null) throw new IllegalStateException("A brew is already recording");
         if (monotonicMs < 0 || !Double.isFinite(baselineG) || Math.abs(baselineG) > BrewStore.MAX_NET_G) {
             throw new IllegalArgumentException("Invalid brew clock or virtual tare");
         }
         String id = "bookoo-" + new BigInteger(128, RANDOM).toString();
         JSONObject header=BrewStore.header(id,scope,wallMs,doseG,tempC,dripper,bean,grinderName,grindTicks);
-        if(deductStock) try { header.put("deductStock",true); }
+        try {
+            if(deductStock) header.put("deductStock",true);
+            if(timerOnly) header.put("timerOnly",true);
+        }
         catch(org.json.JSONException invalid) { throw new IllegalStateException("Invalid inventory option",invalid); }
         Active next = new Active(id,header,baselineG,monotonicMs);
         store.beginDraft(next.header);
@@ -89,7 +97,7 @@ public final class BrewSession {
     /** Submit only real frame timestamps; do not re-stamp a cached frame with the current time. */
     public synchronized void sample(long monotonicMs, double rawG, double flowGs) {
         Active current = active;
-        if (current == null || monotonicMs < current.startedMono || !Double.isFinite(rawG) || !Double.isFinite(flowGs)) return;
+        if (current == null || isTimerOnly() || monotonicMs < current.startedMono || !Double.isFinite(rawG) || !Double.isFinite(flowGs)) return;
         long offset = monotonicMs - current.startedMono;
         if (offset > BrewStore.MAX_DURATION_MS || current.points.size() == BrewStore.MAX_SAMPLES) return;
         if (!current.points.isEmpty() && offset - current.last() < BrewStore.INTERVAL_MS) return;
@@ -107,19 +115,13 @@ public final class BrewSession {
         Active current = active;
         if (current == null) throw new IllegalStateException("No brew is recording");
         if (monotonicMs < current.startedMono) throw new IllegalArgumentException("Invalid brew end time");
-        requireSamples(current.points.size());
         long requested = monotonicMs - current.startedMono;
-        long last = current.last();
-        if (requested < last) throw new IllegalArgumentException("End precedes the last brew sample");
-        boolean partial = requested > BrewStore.MAX_DURATION_MS || requested - last > Telemetry.STALE_MS;
-        long previous = 0;
-        for (BrewStore.Point point : current.points) {
-            if (point.ms - previous > Telemetry.STALE_MS) { partial = true; break; }
-            previous = point.ms;
+        JSONObject cup;
+        if (isTimerOnly()) {
+            cup=BrewStore.finalized(current.header,current.points,Math.min(requested,BrewStore.MAX_DURATION_MS),false);
+        } else {
+            cup=finishMeasured(current,requested);
         }
-        JSONObject cup = BrewStore.finalized(current.header, current.points, partial ? last : requested, partial);
-        // Flush the final tail first: even a full queue or failed seal leaves the samples recoverable.
-        checkpoint(current);
         if(grinder!=null) {
             JSONObject header=current.header;
             JSONObject bean=header.optJSONObject("bean");
@@ -134,7 +136,24 @@ public final class BrewSession {
         return cup;
     }
 
+    private JSONObject finishMeasured(Active current,long requested) {
+        requireSamples(current.points.size());
+        long last = current.last();
+        if (requested < last) throw new IllegalArgumentException("End precedes the last brew sample");
+        boolean partial = requested > BrewStore.MAX_DURATION_MS || requested - last > Telemetry.STALE_MS;
+        long previous = 0;
+        for (BrewStore.Point point : current.points) {
+            if (point.ms - previous > Telemetry.STALE_MS) { partial = true; break; }
+            previous = point.ms;
+        }
+        JSONObject cup = BrewStore.finalized(current.header, current.points, partial ? last : requested, partial);
+        // Flush the final tail first: even a full queue or failed seal leaves the samples recoverable.
+        checkpoint(current);
+        return cup;
+    }
+
     public synchronized boolean isRecording() { return active != null; }
+    synchronized boolean isTimerOnly() { return active!=null && active.header.optBoolean("timerOnly"); }
 
     public synchronized boolean hasInterrupted() { return active == null && store.hasDraft(); }
 

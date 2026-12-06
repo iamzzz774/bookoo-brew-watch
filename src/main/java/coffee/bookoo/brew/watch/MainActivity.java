@@ -124,9 +124,16 @@ public final class MainActivity extends Activity {
         if (dashboardVisible && dashboard!=null) { update(); return; }
         dashboardVisible=true;
         if (dashboard!=null) { setContentView(dashboard); update(); return; }
-        RoundLayout layout=new RoundLayout(live); dashboard=layout;
+        RoundLayout layout=new RoundLayout(live && !session.isTimerOnly()); dashboard=layout;
         layout.setBackgroundColor(BG);
-        if (live) buildLive(layout); else buildPreparation(layout);
+        if (session.isTimerOnly()) {
+            layout.place(text("仅计时",15,WatchPalette.GREEN,true),49,42,184,65,15);
+            timer=text("",45,INK,true);
+            timer.setFontFeatureSettings("tnum");
+            layout.place(timer,25,66,208,123,45);
+            layout.place(text(dripper,12,SUB,false),39,124,194,143,12);
+            layout.place(text(grinderChoice,12,SUB,false),39,144,194,164,12);
+        } else if (live) buildLive(layout); else buildPreparation(layout);
         detail=text("",10,SUB,false);
         layout.place(detail,51,live?166:173,182,185,10);
         button=new ArcButton(live?0:-1);
@@ -135,6 +142,13 @@ public final class MainActivity extends Activity {
             tareButton=null;
             layout.place(button,40,171,193,228,15);
         } else {
+            button.setOnLongClickListener(v->{
+                if (!foreground || !dashboardVisible || session.isRecording()) return true;
+                refreshDraftState();
+                if (interruptedDraft) interrupted();
+                else if (!draftUnreadable) startBrew(true);
+                return true;
+            });
             layout.place(button,40,171,115,228,15);
             tareButton=new ArcButton(1);
             tareButton.setTag("tare-action");
@@ -166,8 +180,9 @@ public final class MainActivity extends Activity {
         grinderSelector.setEllipsize(android.text.TextUtils.TruncateAt.END);
         layout.place(grinderSelector,32,122,201,160,13);
         recipeLabel=text("",11,SUB,false);
+        recipeLabel.setTag("recipe-summary");
         recipeLabel.setOnClickListener(v->recipePage());
-        layout.place(recipeLabel,39,160,194,173,11);
+        layout.place(recipeLabel,39,160,194,186,11);
     }
     private TextView prepRow(String label,String icon,View.OnClickListener click) {
         TextView v=text(label,14,INK,true);
@@ -210,7 +225,7 @@ public final class MainActivity extends Activity {
         if (!freshScale()) { requestConnect(); return; }
         if (ScaleService.tarePending()) return;
         if (!hasBeanChoice()) { beanList(); return; }
-        startBrew();
+        startBrew(false);
     }
     private boolean freshScale() {
         ScaleService.Snapshot s=ScaleService.snapshot;
@@ -583,22 +598,29 @@ public final class MainActivity extends Activity {
         }
     }
     private String doseLabel() { return String.format(Locale.ROOT,"粉量 %.1f g",dose); }
-    private void startBrew() {
-        if (!freshScale() || !hasBeanChoice() || session.isRecording()) return;
+    private void startBrew(boolean timerOnly) {
+        if (session.isRecording() || (!timerOnly && (!freshScale() || !hasBeanChoice()))) return;
         try {
-            CloudClient.Config config=CloudSettings.load(this);
-            if (config==null) {
+            CloudClient.Config config;
+            try { config=CloudSettings.load(this); }
+            catch(java.io.IOException unavailable) {
+                if(!timerOnly || chosen!=null) throw unavailable;
+                config=null; // A standalone timer does not require working cloud credentials.
+            }
+            if (config==null && !timerOnly) {
                 startActivity(new Intent(this,CloudSetupActivity.class)); return;
             }
-            if (!skipBean && !config.scope.equals(chosenScope)) {
+            if (chosen!=null && (config==null || !config.scope.equals(chosenScope))) {
                 chosen=null; chosenScope=null; localMessage="云连接已切换，请重新选豆"; beanList(); return;
             }
             long began=SystemClock.elapsedRealtime();
-            session.begin(config.scope,chosen,dose,temperature,dripper,grinderChoice,manualGrindTicks(grinderChoice),ScaleService.snapshot.reading.grams,
-                System.currentTimeMillis(),began,!skipBean);
+            session.begin(config==null?BrewStore.LOCAL_TIMER_SCOPE:config.scope,chosen,dose,temperature,dripper,grinderChoice,
+                manualGrindTicks(grinderChoice),timerOnly?0:ScaleService.snapshot.reading.grams,
+                System.currentTimeMillis(),began,chosen!=null,timerOnly);
+            if (timerOnly && !suppressDiscoveryForFixture) ScaleService.disconnectForTimerOnly();
             if(!suppressDiscoveryForFixture) {
                 session.armPourAlerts(this,began);
-                if(!ScaleService.startCupTimer(this)) toast("秤计时未启动，手表仍在记录");
+                if(!timerOnly && !ScaleService.startCupTimer(this)) toast("秤计时未启动，手表仍在记录");
             }
             sampleWriteFailed=false;
             ScaleService.clearPlot();
@@ -608,13 +630,14 @@ public final class MainActivity extends Activity {
         } catch(Exception failed) { localMessage="未能开始 · 检查本地记录"; update(); }
     }
     private void requestEnd() {
-        if (session.elapsedMs(SystemClock.elapsedRealtime())>=30_000 && session.sampleCount()>=2) { saveCup(); return; }
+        boolean canSave=session.isTimerOnly() || session.sampleCount()>=2;
+        if (session.elapsedMs(SystemClock.elapsedRealtime())>=30_000 && canSave) { saveCup(); return; }
         Runnable discard=()->{
-            try { session.discardActive(); ScaleService.stopCupTimer(this); grinderRequested=false; grinder.close(); localMessage="已放弃"; }
+            try { boolean timerOnly=session.isTimerOnly(); session.discardActive(); if(!timerOnly) ScaleService.stopCupTimer(this); grinderRequested=false; grinder.close(); localMessage="已放弃"; }
             catch(Exception failed) { localMessage="放弃失败 · 本杯已保留"; }
             showDashboard();
         };
-        WatchForm.showPrompt(this,shortBrewPrompt(session.sampleCount()>=2,discard,this::saveCup));
+        WatchForm.showPrompt(this,shortBrewPrompt(canSave,discard,this::saveCup));
     }
     Dialog shortBrewPrompt(boolean canSave,Runnable discard,Runnable save) {
         Dialog dialog=canSave ? WatchForm.prompt(this,"冲煮时间较短",new String[]{"继续","放弃","保存"},null,discard,save)
@@ -629,11 +652,12 @@ public final class MainActivity extends Activity {
     private void saveCup() {
         try {
             JSONObject cup=session.finish(SystemClock.elapsedRealtime(),grinderRequested?grinder::recordForCup:null);
-            ScaleService.stopCupTimer(this);
+            if(!cup.optBoolean("timerOnly")) ScaleService.stopCupTimer(this);
             grinderRequested=false; grinder.close();
-            localMessage=cup.optBoolean("partial")?"已保存 · 不完整":"已保存 · 等待上传";
+            boolean local=BrewStore.LOCAL_TIMER_SCOPE.equals(cup.optString("scope"));
+            localMessage=local?"已保存 · 本地":cup.optBoolean("partial")?"已保存 · 不完整":"已保存 · 等待上传";
             showDashboard();
-            if (!cup.optBoolean("partial")) {
+            if (!local && !cup.optBoolean("partial") && !suppressDiscoveryForFixture) {
                 localMessage="";
                 WatchCloud.get(this).afterSave();
             }
@@ -677,7 +701,16 @@ public final class MainActivity extends Activity {
                 JSONObject bean=cup.optJSONObject("bean");
                 String title=(bean==null?NO_BEAN:bean.optString("name","手冲"))+"\n"+
                     date.format(new java.util.Date(cup.getLong("startedAtMs")))+" · "+
-                    (cup.optBoolean("uploaded")?"已上传":cup.optBoolean("partial")?"不完整 · 本地":"待同步");
+                    (cup.optBoolean("uploaded")?"已上传":BrewStore.LOCAL_TIMER_SCOPE.equals(cup.optString("scope"))?"本地":cup.optBoolean("partial")?"不完整 · 本地":"待同步");
+                if(cup.optBoolean("timerOnly")) {
+                    title+="\n仅计时 · "+Telemetry.timer((int)cup.optLong("elapsedMs"))
+                        +"\n"+cup.optString("dripper")+" · "+cup.optString("grinderName")
+                        +(cup.has("grindTicks")?" · "+(cup.optInt("grindTicks")/10.0):"")
+                        +"\n"+cup.optDouble("doseG")+" g · "+cup.optInt("tempC")+" ℃";
+                    JSONObject grind=cup.optJSONObject("grinderRecord");
+                    if(grind!=null) title+="\n"+grind.optLong("bladeGapUm")+" μm · "+grind.optLong("feedingRpm")
+                        +" / "+grind.optLong("grindRpm")+" rpm";
+                }
                 if(BrewStore.stockEligible(cup)) {
                     switch(cup.optInt("stockState")) {
                         case BrewStore.STOCK_CONFIRMED: title+=" · 已扣库存"; break;
@@ -851,13 +884,13 @@ public final class MainActivity extends Activity {
     }
     private void autoConnectScale() {
         long now=SystemClock.elapsedRealtime();
-        if (suppressDiscoveryForFixture || connectPermissionPending || now<connectCheckAt) return;
+        if (suppressDiscoveryForFixture || session.isTimerOnly() || connectPermissionPending || now<connectCheckAt) return;
         connectCheckAt=now+900;
         if (now>=launchPendingUntil && ScaleService.retry.ready(now,foreground,true,ScaleService.active)
             && scaleUnavailable()==null) startScaleAttempt(now,false);
     }
     private void requestConnect() {
-        if (!foreground || suppressDiscoveryForFixture || freshScale() || connectPermissionPending
+        if (!foreground || suppressDiscoveryForFixture || session.isTimerOnly() || freshScale() || connectPermissionPending
             || SystemClock.elapsedRealtime()<launchPendingUntil) return;
         ScaleService.retry.retryNow();
         if (!scalePermissionGranted()) {
@@ -901,7 +934,11 @@ public final class MainActivity extends Activity {
         long now=SystemClock.elapsedRealtime();
         boolean fresh=freshScale();
         button.setReady(livePage || fresh);
-        if (livePage) {
+        if (session.isTimerOnly()) {
+            set(timer,Telemetry.timer((int)session.elapsedMs(now)));
+            set(detail,localMessage);
+            set(button,"结束");
+        } else if (livePage) {
             set(state,fresh?"重量 · g  /  秤 "+s.reading.battery+"%":"秤断开或读数中断");
             state.setClickable(!fresh);
             String stateDescription=fresh?"实时称重，单位克，秤电量 "+s.reading.battery+"%":"秤断开或读数中断，点击重连咖啡秤";
@@ -933,6 +970,8 @@ public final class MainActivity extends Activity {
             if(!seenFeedback.equals(feedback)) { seenFeedback=feedback; feedbackUntil=now+4500; }
             if(!draftUnreadable && now>=feedbackUntil) feedback="";
             set(detail,feedback);
+            detail.setVisibility(feedback.isEmpty()?View.INVISIBLE:View.VISIBLE);
+            dashboard.setRowBottom(recipeLabel,feedback.isEmpty()?186:173);
             boolean taring=ScaleService.tarePending();
             button.setReady(fresh && !taring);
             button.setEnabled(!taring);
@@ -1051,6 +1090,12 @@ public final class MainActivity extends Activity {
         private final java.util.ArrayList<int[]> rects=new java.util.ArrayList<>();
         void place(View v,int x1,int y1,int x2,int y2,int text) {
             rects.add(new int[]{x1,y1,x2,y2,text}); addView(v);
+        }
+        void setRowBottom(View v,int bottom) {
+            int[] rect=rects.get(indexOfChild(v));
+            if(rect[3]==bottom) return;
+            rect[3]=bottom;
+            requestLayout();
         }
         @Override protected void onMeasure(int ws,int hs) {
             int w=MeasureSpec.getSize(ws),h=MeasureSpec.getSize(hs);
