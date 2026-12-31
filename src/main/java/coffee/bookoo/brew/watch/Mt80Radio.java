@@ -102,9 +102,15 @@ public final class Mt80Radio implements AutoCloseable {
 
     /** Immutable for the same scope/note/brew/bean, including retries and process recreation. */
     public JSONObject recordForCup(String scope, String noteId, long brewAtMs, String beanId) {
+        return recordForCup(scope, noteId, brewAtMs, beanId, null);
+    }
+
+    public JSONObject recordForCup(String scope, String noteId, long brewAtMs, String beanId,
+                                   Mt80Protocol.Sample fallback) {
         requireMain();
         try {
-            return journal.reserve(scope, noteId, brewAtMs, beanId, null, link.sample(), System.currentTimeMillis());
+            return journal.reserve(scope, noteId, brewAtMs, beanId, null, link.sample(), fallback,
+                    System.currentTimeMillis());
         } catch (Mt80Selection.JournalException e) {
             if (link.noteJournalError()) onChanged.run();
             return null; // The cup may still be saved, but no unjournaled MT80 record is offered.

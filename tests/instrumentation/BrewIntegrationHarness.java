@@ -82,6 +82,30 @@ public final class BrewIntegrationHarness extends Instrumentation {
                     if(failure[0]!=null) throw failure[0];
                 } finally { app.deleteDatabase(name); }
                 out.putString("stream","\nX3 active screen lock acquired and released; vibrator available, preview requested. No scale commands, network, or production brew data.\n");
+            } else if ("preferencesCheck".equals(mode)) {
+                stage="isolated v2 preference wire and bean cache";
+                final String fixture="bookoo-preferences-fixture.db";
+                JSONObject legacy=new JSONObject().put("kind",EquipmentPresets.KIND).put("schemaVersion",1)
+                    .put("dripperPresets",new JSONArray().put("GX2").put("RF")).put("lastDripper","RF")
+                    .put("grinderPresets",new JSONArray()).put("lastGrinder",JSONObject.NULL).put("mt80Enabled",false);
+                EquipmentPresets base=EquipmentPresets.from(legacy);
+                if(base.extended || base.preferredDoseTicks("GX2")!=0) throw new AssertionError();
+                JSONObject v2=new JSONObject(legacy.toString()).put("schemaVersion",2)
+                    .put("dripperByProcess",new JSONObject().put("水洗","GX2"))
+                    .put("doseTicksByDripper",new JSONObject().put("GX2",31).put("RF",36));
+                EquipmentPresets decoded=EquipmentPresets.from(v2);
+                try(BrewStore store=new BrewStore(app,fixture)) {
+                    String scope="fixture";
+                    store.replaceBeans(scope,new JSONArray().put(new JSONObject().put("id","fixture-a")
+                        .put("name","测试").put("remaining",80).put("process","水洗")));
+                    String process=store.beans(scope).getJSONObject(0).getString("process");
+                    if(!decoded.sameEquipment(base) || !"GX2".equals(decoded.preferredDripper(process))
+                       || decoded.preferredDoseTicks(decoded.preferredDripper(process))!=31
+                       || decoded.preferredDoseTicks("RF")!=36 || decoded.preferredDoseTicks(process)!=0
+                       || decoded.preferredDoseTicks("V60")!=0)
+                        throw new AssertionError();
+                } finally { app.deleteDatabase(fixture); }
+                out.putString("stream","\nPASS: Android v1 fallback and v2 dripper doses: GX2 15.5 g, RF 18 g; no dose for process or unconfigured dripper. No production writes.\n");
             } else if ("verifyEquipment".equals(mode)) {
                 stage="read-only equipment endpoint";
                 CloudClient.Config config=CloudSettings.load(app);

@@ -644,7 +644,7 @@ public final class BrewStore implements AutoCloseable {
     }
 
     private static JSONObject canonicalBean(JSONObject bean, boolean strict) {
-        require(bean != null && (!strict || (bean.length() == 4 && bean.has("roaster") && bean.has("remaining"))),
+        require(bean != null && (!strict || (bean.length() == (bean.has("process") ? 5 : 4) && bean.has("roaster") && bean.has("remaining"))),
                 "Invalid bean fields");
         Object id = field(bean, "id");
         Object remaining = bean.opt("remaining"), roaster = bean.opt("roaster");
@@ -660,6 +660,8 @@ public final class BrewStore implements AutoCloseable {
         put(clean, "roaster", roaster == null || roaster == JSONObject.NULL ? "" : text(roaster, 128, true, "roaster"));
         put(clean, "remaining", remaining == null || remaining == JSONObject.NULL ? JSONObject.NULL
                 : number(remaining, 0, 1_000_000, "bean remaining"));
+        Object process=bean.opt("process");
+        if(process instanceof String && EquipmentPresets.validProcess((String)process)) put(clean,"process",process);
         return clean;
     }
 

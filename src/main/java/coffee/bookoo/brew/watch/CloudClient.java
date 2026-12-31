@@ -45,9 +45,9 @@ public final class CloudClient {
             "\\s*([+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?)\\s*(?:[gG]|克)?\\s*");
     private static final String BEANS = "coffee_beans";
     private static final String NOTES = "brewing_notes";
-    private static final String BEAN_SELECT = "id,name:data->>name,roaster:data->>roaster,roastDate:data->>roastDate,remaining:data->>remaining";
+    private static final String BEAN_SELECT = "id,name:data->>name,roaster:data->>roaster,roastDate:data->>roastDate,remaining:data->>remaining,process:data->>process,componentProcess:data->blendComponents->0->>process";
     private static final String NOTE_SELECT = "id,user_id,deleted_at,watchCupId:data->bookoo->>watchCupId";
-    private static final String[] BEAN_FIELDS = {"id", "name", "roaster", "roastDate", "remaining"};
+    private static final String[] BEAN_FIELDS = {"id", "name", "roaster", "roastDate", "remaining", "process", "componentProcess"};
     private static final Pattern ROAST_DATE = Pattern.compile("^(\\d{4})-(\\d{1,2})-(\\d{1,2})");
     private static final String[] NOTE_FIELDS = {"id", "user_id", "deleted_at", "watchCupId"};
     private static final int PAGE_SIZE = 80;
@@ -210,7 +210,8 @@ public final class CloudClient {
                 try {
                     for(Map<String,String> row : beans) ordered.put(new JSONObject().put("id",row.get("id"))
                         .put("name",textOrEmpty(row.get("name"))).put("roaster",textOrEmpty(row.get("roaster")))
-                        .put("remaining",positiveGrams(row.get("remaining"))));
+                        .put("remaining",positiveGrams(row.get("remaining")))
+                        .put("process",beanProcess(row.get("componentProcess"),row.get("process"))));
                 } catch(JSONException invalid) { throw invalidReply(); }
                 return ordered;
             }
@@ -240,16 +241,25 @@ public final class CloudClient {
     }
 
     EquipmentPresets equipmentPresets() throws IOException {
-        String id=EquipmentPresets.ROW_PREFIX+config.scope;
+        EquipmentPresets base=readEquipment(false);
+        if(base==null) return null;
+        EquipmentPresets preferences=readEquipment(true);
+        return preferences!=null && base.sameEquipment(preferences)?preferences:base;
+    }
+
+    private EquipmentPresets readEquipment(boolean extended) throws IOException {
+        String id=(extended?EquipmentPresets.PREFERENCES_PREFIX:EquipmentPresets.ROW_PREFIX)+config.scope;
         Reply reply=request(endpoint("user_settings","select","id,user_id,data","id","eq."+id,
-            "user_id","eq."+config.userId,"limit","2"),null,32_768,System.nanoTime()+OPERATION_NANOS);
+            "user_id","eq."+config.userId,"limit","2"),null,131_072,System.nanoTime()+OPERATION_NANOS);
         if(reply.status!=200) throw httpFailure(reply.status);
         try {
             JSONArray rows=new JSONArray(utf8(reply.body));
             if(rows.length()==0) return null;
             JSONObject row=rows.getJSONObject(0);
             if(rows.length()!=1 || !id.equals(row.get("id")) || !config.userId.equals(row.get("user_id"))) throw invalidReply();
-            return EquipmentPresets.from(row.getJSONObject("data"));
+            EquipmentPresets found=EquipmentPresets.from(row.getJSONObject("data"));
+            if(found.extended!=extended) throw invalidReply();
+            return found;
         } catch(JSONException | RuntimeException invalid) { throw invalidReply(); }
     }
 
@@ -511,6 +521,11 @@ public final class CloudClient {
         } catch (IOException | RuntimeException ignored) {
             throw invalidReply();
         }
+    }
+
+    static String beanProcess(String component,String direct) {
+        String trimmed=textOrEmpty(component).trim();
+        return trimmed.isEmpty()?textOrEmpty(direct):trimmed;
     }
 
     static String utf8(byte[] bytes) throws CharacterCodingException {

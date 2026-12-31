@@ -27,7 +27,13 @@ public final class MainActivity extends Activity {
     private TextView dripperLabel, recipeLabel;
     private TextView grinderSelector;
     private Mt80Radio grinder;
-    private boolean grinderRequested;
+    private boolean grinderRequested, grinderToastArmed, userLeaving;
+    private final Mt80Retry mt80Retry=new Mt80Retry();
+    private Mt80Radio.Status lastGrinderStatus=Mt80Radio.Status.IDLE;
+    private Mt80Protocol.Sample latestMt80Sample, cupGrinderSnapshot;
+    private String latestMt80BeanId;
+    private static final long MT80_PAUSE_GRACE_MS=30_000L;
+    private static final long MT80_FALLBACK_LOOKBACK_MS=600_000L;
     private EquipmentPresets equipment;
     private String grinderChoice;
     private final java.util.Map<String,Integer> fixtureGrindTicks=new java.util.HashMap<>();
@@ -66,10 +72,16 @@ public final class MainActivity extends Activity {
     private long connectCheckAt;
     private long launchPendingUntil;
     private boolean connectPermissionPending;
+    private final Runnable releaseIdleGrinder=()->{
+        if(!foreground && !session.isRecording() && grinder!=null) {
+            grinderRequested=false; grinder.close();
+        }
+    };
     private final Runnable pulse=new Runnable() {
         @Override public void run() {
             if (!foreground) return;
             autoConnectScale();
+            autoConnectGrinder();
             if (dashboardVisible) update();
             if (!session.isRecording() && !suppressDiscoveryForFixture) {
                 WatchCloud.get(MainActivity.this).autoUpload();
@@ -90,11 +102,28 @@ public final class MainActivity extends Activity {
         dripper=recipe.getString("dripper","V60");
         readEquipment(false);
         grinder=new Mt80Radio(this,()->chosen==null?null:chosen.optString("id",null),()->{
+            Mt80Radio.Status status=grinder.status();
+            Mt80Protocol.Sample s=grinder.sample();
+            if(s!=null && EquipmentPresets.MT80.equals(grinderChoice)) {
+                latestMt80Sample=s;
+                latestMt80BeanId=chosen==null?null:chosen.optString("id",null);
+                if(session.isRecording()) cupGrinderSnapshot=s;
+            }
+            if(status!=lastGrinderStatus) {
+                lastGrinderStatus=status;
+                if(status==Mt80Radio.Status.READY || status==Mt80Radio.Status.GRINDING) {
+                    mt80Retry.linked();
+                    grinderToastArmed=false;
+                } else if(Mt80Retry.retryableLoss(status)) {
+                    mt80Retry.onLoss(SystemClock.elapsedRealtime());
+                }
+            }
             if(dashboardVisible && !livePage) {
                 refreshGrinderRow();
-                Mt80Radio.Status status=grinder.status();
-                if(grinderRequested && (status==Mt80Radio.Status.NOT_FOUND || status==Mt80Radio.Status.CONNECT_FAILED))
+                if(grinderToastArmed && (status==Mt80Radio.Status.NOT_FOUND || status==Mt80Radio.Status.CONNECT_FAILED)) {
+                    grinderToastArmed=false;
                     toast("确认 MT80 已开机；若手机或 Mac 已连接，请先断开");
+                }
             }
         });
         skipBean=recipe.getBoolean("skipBean",false);
@@ -137,11 +166,13 @@ public final class MainActivity extends Activity {
         detail=text("",10,SUB,false);
         layout.place(detail,51,live?166:173,182,185,10);
         button=new ArcButton(live?0:-1);
-        button.setOnClickListener(v->primaryAction());
         if(live) {
+            button.endControl=true;
+            button.setContentDescription("长按0.5秒结束");
             tareButton=null;
             layout.place(button,40,171,193,228,15);
         } else {
+            button.setOnClickListener(v->primaryAction());
             button.setOnLongClickListener(v->{
                 if (!foreground || !dashboardVisible || session.isRecording()) return true;
                 refreshDraftState();
@@ -218,7 +249,7 @@ public final class MainActivity extends Activity {
         layout.place(chart,56,171,177,185,0);
     }
     private void primaryAction() {
-        if (session.isRecording()) { requestEnd(); return; }
+        if (session.isRecording()) return;
         refreshDraftState();
         if (interruptedDraft) { interrupted(); return; }
         if (draftUnreadable) { update(); return; }
@@ -250,7 +281,11 @@ public final class MainActivity extends Activity {
             ScaleService.disconnectByUser(this); showDashboard();
         });
         if (grinder.isActive()) form.button("断开 MT80",()->{
-            grinderRequested=false; grinder.close(); showDashboard();
+            main.removeCallbacks(releaseIdleGrinder);
+            mt80Retry.disconnect();
+            grinderRequested=false; grinderToastArmed=false;
+            clearMt80Snapshots();
+            grinder.close(); showDashboard();
         });
         form.button("返回冲煮",this::showDashboard);
         form.show();
@@ -317,7 +352,7 @@ public final class MainActivity extends Activity {
                 case SYNCED:
                     if(session.isRecording()) deferredEquipment=true;
                     else { readEquipment(true); showDashboard(); }
-                    toast("滤杯和磨豆机已同步");
+                    toast("设备与冲煮偏好已同步");
                     break;
                 case MISSING: toast("请在手机打开 BOOKOO Brew 后重试"); break;
                 case NO_CONNECTION: toast("请先设置云连接"); break;
@@ -327,13 +362,22 @@ public final class MainActivity extends Activity {
         toast(started?"正在同步设备预设…":"设备预设正在同步");
     }
     private boolean hasBeanChoice() { return skipBean || chosen!=null; }
+    private void clearMt80Snapshots() {
+        latestMt80Sample=null; latestMt80BeanId=null; cupGrinderSnapshot=null;
+    }
     private void selectBean(JSONObject bean,String scope) {
+        String prevBean=chosen==null?null:chosen.optString("id",null);
+        String nextBean=bean==null?null:bean.optString("id",null);
+        if(!java.util.Objects.equals(prevBean,nextBean)) { latestMt80Sample=null; latestMt80BeanId=null; }
         chosen=bean;
         chosenScope=bean==null?null:scope;
         skipBean=bean==null;
         android.content.SharedPreferences.Editor edit=getSharedPreferences("recipe",MODE_PRIVATE).edit();
         if(skipBean) edit.putBoolean("skipBean",true).remove("beanScope").remove("beanId");
-        else edit.remove("skipBean").putString("beanScope",scope).putString("beanId",bean.optString("id"));
+        else {
+            edit.remove("skipBean").putString("beanScope",scope).putString("beanId",bean.optString("id"));
+            applyBeanPreferences(edit);
+        }
         edit.apply();
         showDashboard();
     }
@@ -443,8 +487,11 @@ public final class MainActivity extends Activity {
         WatchForm form=new WatchForm(this,"滤杯");
         java.util.List<String> options=equipment==null?java.util.Arrays.asList("V60","GX2","RF","聪明杯","其他"):equipment.drippers;
         for(String option:options) form.button(option.equals(dripper)?"✓ "+option:option,()->{
+            if(session.isRecording()) return;
             dripper=option;
-            getSharedPreferences("recipe",MODE_PRIVATE).edit().putString("dripper",option).apply();
+            android.content.SharedPreferences.Editor edit=getSharedPreferences("recipe",MODE_PRIVATE).edit().putString("dripper",option);
+            applyDripperDose(edit);
+            edit.apply();
             showDashboard();
         });
         form.show();
@@ -455,8 +502,41 @@ public final class MainActivity extends Activity {
         android.content.SharedPreferences pref=getSharedPreferences("recipe",MODE_PRIVATE);
         if(next!=null && (newPhoneSnapshot || !next.drippers.contains(dripper))) dripper=next.lastDripper==null?next.drippers.get(0):next.lastDripper;
         grinderChoice=defaultGrinder(next,pref.getString("watchGrinder",null));
-        if(grinder!=null && !EquipmentPresets.MT80.equals(grinderChoice)) { grinderRequested=false; grinder.close(); }
-        if(next!=null && !suppressDiscoveryForFixture) pref.edit().putString("dripper",dripper).putString("watchGrinder",grinderChoice).apply();
+        if(grinder!=null && !EquipmentPresets.MT80.equals(grinderChoice)) {
+            main.removeCallbacks(releaseIdleGrinder);
+            grinderRequested=false; grinderToastArmed=false; clearMt80Snapshots(); grinder.close();
+        }
+        if(next!=null && !suppressDiscoveryForFixture) {
+            android.content.SharedPreferences.Editor edit=pref.edit().putString("dripper",dripper).putString("watchGrinder",grinderChoice);
+            if(newPhoneSnapshot) {
+                if(!skipBean && chosen!=null) {
+                    restoreBean(chosenScope,chosen.optString("id",null));
+                    applyBeanPreferences(edit);
+                }
+                applyDripperDose(edit);
+            }
+            edit.apply();
+        }
+    }
+    private void applyBeanPreferences(android.content.SharedPreferences.Editor edit) {
+        if(chosen==null || equipment==null || session.isRecording()) return;
+        try {
+            CloudClient.Config cfg=CloudSettings.load(this);
+            if(cfg==null || !cfg.scope.equals(chosenScope)) return;
+        } catch(java.io.IOException invalid) { return; }
+        String process=chosen.optString("process", "");
+        if(process.isEmpty()) return;
+        String preferred=equipment.preferredDripper(process);
+        if(preferred!=null) {
+            dripper=preferred;
+            edit.putString("dripper",dripper);
+            applyDripperDose(edit);
+        }
+    }
+    private void applyDripperDose(android.content.SharedPreferences.Editor edit) {
+        if(equipment==null || session.isRecording()) return;
+        int ticks=equipment.preferredDoseTicks(dripper);
+        if(ticks>0) { dose=ticks/2.0; edit.putFloat("dose",(float)dose); }
     }
     static String defaultGrinder(EquipmentPresets presets,String previous) {
         if(presets==null) return EquipmentPresets.MT80;
@@ -475,6 +555,7 @@ public final class MainActivity extends Activity {
             grinderChoice=option;
             if(!suppressDiscoveryForFixture) getSharedPreferences("recipe",MODE_PRIVATE).edit().putString("watchGrinder",option).apply();
             showDashboard();
+            mt80Retry.retryNow();
             connectSelectedGrinder(true);
         });
         if(options.isEmpty()) form.label("手机未设置磨豆机",11,WatchForm.SUB,false);
@@ -521,7 +602,8 @@ public final class MainActivity extends Activity {
         ArcButton done=new ArcButton(); done.setReady(true); done.setText("确认");
         done.setOnClickListener(v->{
             if(session.isRecording() || equipment==null || !equipment.grinders.contains(option)) { showDashboard(); return; }
-            grinderChoice=option; grinderRequested=false; grinder.close();
+            main.removeCallbacks(releaseIdleGrinder);
+            grinderChoice=option; grinderRequested=false; grinderToastArmed=false; clearMt80Snapshots(); grinder.close();
             if(suppressDiscoveryForFixture) {
                 if(draft[0]<0) fixtureGrindTicks.remove(option); else fixtureGrindTicks.put(option,draft[0]);
             } else {
@@ -548,7 +630,17 @@ public final class MainActivity extends Activity {
         }
         String unavailable=scaleUnavailable();
         if(unavailable!=null) { if(manual) toast(unavailable); return; }
-        grinderRequested=true; grinder.start();
+        grinderRequested=true;
+        if(manual) grinderToastArmed=true;
+        grinder.start();
+    }
+    private void autoConnectGrinder() {
+        if(!foreground || suppressDiscoveryForFixture || session.isRecording() || grinder==null) return;
+        long now=SystemClock.elapsedRealtime();
+        boolean available=Mt80Radio.hasPermissions(this) && scaleUnavailable()==null;
+        if(mt80Retry.ready(now,foreground,EquipmentPresets.MT80.equals(grinderChoice),available,grinder.isActive(),grinder.status())) {
+            connectSelectedGrinder(false);
+        }
     }
     private void refreshGrinderRow() {
         boolean mt80=EquipmentPresets.MT80.equals(grinderChoice);
@@ -614,9 +706,20 @@ public final class MainActivity extends Activity {
                 chosen=null; chosenScope=null; localMessage="云连接已切换，请重新选豆"; beanList(); return;
             }
             long began=SystemClock.elapsedRealtime();
+            long nowWall=System.currentTimeMillis();
+            if(EquipmentPresets.MT80.equals(grinderChoice)) {
+                grinderRequested=true;
+                Mt80Protocol.Sample liveSample=grinder.sample();
+                String beanId=chosen==null?null:chosen.optString("id",null);
+                if(liveSample!=null) cupGrinderSnapshot=liveSample;
+                else if(latestMt80Sample!=null && nowWall>=latestMt80Sample.atMs
+                        && nowWall-latestMt80Sample.atMs<=MT80_FALLBACK_LOOKBACK_MS
+                        && java.util.Objects.equals(latestMt80BeanId,beanId)) cupGrinderSnapshot=latestMt80Sample;
+                else cupGrinderSnapshot=null;
+            } else cupGrinderSnapshot=null;
             session.begin(config==null?BrewStore.LOCAL_TIMER_SCOPE:config.scope,chosen,dose,temperature,dripper,grinderChoice,
                 manualGrindTicks(grinderChoice),timerOnly?0:ScaleService.snapshot.reading.grams,
-                System.currentTimeMillis(),began,chosen!=null,timerOnly);
+                nowWall,began,chosen!=null,timerOnly);
             if (timerOnly && !suppressDiscoveryForFixture) ScaleService.disconnectForTimerOnly();
             if(!suppressDiscoveryForFixture) {
                 session.armPourAlerts(this,began);
@@ -633,7 +736,7 @@ public final class MainActivity extends Activity {
         boolean canSave=session.isTimerOnly() || session.sampleCount()>=2;
         if (session.elapsedMs(SystemClock.elapsedRealtime())>=30_000 && canSave) { saveCup(); return; }
         Runnable discard=()->{
-            try { boolean timerOnly=session.isTimerOnly(); session.discardActive(); if(!timerOnly) ScaleService.stopCupTimer(this); grinderRequested=false; grinder.close(); localMessage="已放弃"; }
+            try { boolean timerOnly=session.isTimerOnly(); session.discardActive(); if(!timerOnly) ScaleService.stopCupTimer(this); main.removeCallbacks(releaseIdleGrinder); grinderRequested=false; grinderToastArmed=false; cupGrinderSnapshot=null; grinder.close(); localMessage="已放弃"; }
             catch(Exception failed) { localMessage="放弃失败 · 本杯已保留"; }
             showDashboard();
         };
@@ -651,9 +754,13 @@ public final class MainActivity extends Activity {
     }
     private void saveCup() {
         try {
-            JSONObject cup=session.finish(SystemClock.elapsedRealtime(),grinderRequested?grinder::recordForCup:null);
+            final Mt80Protocol.Sample fallback=cupGrinderSnapshot;
+            boolean useMt80=EquipmentPresets.MT80.equals(grinderChoice) && grinder!=null;
+            JSONObject cup=session.finish(SystemClock.elapsedRealtime(),useMt80
+                ?(scope,noteId,started,beanId)->grinder.recordForCup(scope,noteId,started,beanId,fallback):null);
             if(!cup.optBoolean("timerOnly")) ScaleService.stopCupTimer(this);
-            grinderRequested=false; grinder.close();
+            main.removeCallbacks(releaseIdleGrinder);
+            grinderRequested=false; grinderToastArmed=false; cupGrinderSnapshot=null; grinder.close();
             boolean local=BrewStore.LOCAL_TIMER_SCOPE.equals(cup.optString("scope"));
             localMessage=local?"已保存 · 本地":cup.optBoolean("partial")?"已保存 · 不完整":"已保存 · 等待上传";
             showDashboard();
@@ -763,7 +870,7 @@ public final class MainActivity extends Activity {
         return super.dispatchTouchEvent(event);
     }
     @Override public void onBackPressed() {
-        if (session.isRecording()) Toast.makeText(this,"请点「结束」保存本杯",Toast.LENGTH_SHORT).show();
+        if (session.isRecording()) Toast.makeText(this,"请长按「结束」0.5秒保存本杯",Toast.LENGTH_SHORT).show();
         else backOrExit();
     }
     private void backOrExit() {
@@ -803,22 +910,31 @@ public final class MainActivity extends Activity {
         // Applies to the visible app, even before a scale is connected.
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         foreground=true;
+        userLeaving=false;
+        main.removeCallbacks(releaseIdleGrinder);
         updateBrewWindowTitle();
         scheduleBrewDim();
         if(session.isRecording() && !dashboardVisible) showDashboard();
         if (!session.isRecording()) refreshDraftState();
         if (!session.isRecording() && !suppressDiscoveryForFixture) readEquipment(false);
         if (!suppressDiscoveryForFixture) ScaleService.resumeUi();
+        mt80Retry.onResume();
         connectCheckAt=0;
         main.removeCallbacks(pulse);
+        if (!suppressDiscoveryForFixture && !session.isRecording()) {
+            autoConnectScale();
+            if (ScaleService.active && !freshScale() && grinder!=null && !grinder.isActive()) {
+                mt80Retry.stagger(SystemClock.elapsedRealtime());
+            }
+        }
         pulse.run();
-        connectSelectedGrinder(false);
     }
     @Override protected void onPause() {
         if (swipeBack!=null) swipeBack.reset();
         clearExitSwipe();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         foreground=false;
+        if(button!=null) button.cancelEndHold();
         updateBrewWindowTitle();
         scheduleBrewDim();
         if(session.isRecording()) {
@@ -826,9 +942,23 @@ public final class MainActivity extends Activity {
             android.util.Log.i(ScaleService.TAG,"live UI paused; interactive="+(power!=null && power.isInteractive()));
         }
         if (!suppressDiscoveryForFixture) ScaleService.pauseUi(this,!isFinishing());
-        if (!session.isRecording() && grinder!=null) { grinderRequested=false; grinder.close(); }
+        if (!session.isRecording() && grinder!=null) {
+            main.removeCallbacks(releaseIdleGrinder);
+            Mt80Radio.Status st=grinder.status();
+            boolean liveGrinder=st==Mt80Radio.Status.READY || st==Mt80Radio.Status.GRINDING;
+            if (isFinishing() || userLeaving || !liveGrinder) {
+                grinderRequested=false; grinderToastArmed=false; grinder.close();
+            } else {
+                main.postDelayed(releaseIdleGrinder,MT80_PAUSE_GRACE_MS);
+            }
+        }
         main.removeCallbacks(pulse);
         super.onPause();
+    }
+    @Override protected void onDestroy() {
+        main.removeCallbacks(releaseIdleGrinder);
+        if (grinder!=null) grinder.close();
+        super.onDestroy();
     }
     @Override public void onUserInteraction() {
         super.onUserInteraction();
@@ -861,7 +991,12 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onUserLeaveHint() {
         // HOME is a deliberate exit, not a wrist-off transition.
+        userLeaving=true;
         if (!suppressDiscoveryForFixture) ScaleService.pauseUi(this,false);
+        if (!session.isRecording() && grinder!=null) {
+            main.removeCallbacks(releaseIdleGrinder);
+            grinderRequested=false; grinderToastArmed=false; grinder.close();
+        }
         super.onUserLeaveHint();
     }
     private String[] scalePermissions() {
@@ -1044,12 +1179,50 @@ public final class MainActivity extends Activity {
             super.onMeasure(w,h);
         }
         @Override protected void drawableStateChanged() { super.drawableStateChanged(); invalidate(); }
+        private boolean endControl, holding;
+        private long endAt;
+        private final Runnable finishHold=()->{
+            if(!holding) return;
+            cancelEndHold();
+            if(this==button && foreground && dashboardVisible && isShown() && isEnabled() && session.isRecording()) requestEnd();
+        };
+        private void cancelEndHold() {
+            if(!holding) return;
+            holding=false;
+            main.removeCallbacks(finishHold);
+            setPressed(false);
+        }
+        @Override protected void onDetachedFromWindow() {
+            cancelEndHold();
+            super.onDetachedFromWindow();
+        }
+        @Override public void onWindowFocusChanged(boolean focused) {
+            if(!focused) cancelEndHold();
+            super.onWindowFocusChanged(focused);
+        }
+        private boolean inArc(MotionEvent e) {
+            double x=(side>0?78:0)+e.getX()*(side==0?153:75)/getWidth()-76.5,y=e.getY()*57/getHeight();
+            return y>=14 && Math.abs(x)<=71 && Math.hypot(x,y+54.5)<=113;
+        }
+        private boolean handleEnd(MotionEvent e) {
+            int action=e.getActionMasked();
+            if(action==MotionEvent.ACTION_DOWN) {
+                cancelEndHold();
+                if(!inArc(e)) return false;
+                holding=true;
+                setPressed(true);
+                endAt=e.getEventTime()+500L;
+                main.postAtTime(finishHold,endAt);
+            } else if(action==MotionEvent.ACTION_UP && inArc(e) && e.getEventTime()>=endAt) {
+                finishHold.run();
+            } else if(action!=MotionEvent.ACTION_MOVE || !inArc(e)) cancelEndHold();
+            return true;
+        }
         @Override public boolean onTouchEvent(MotionEvent e) {
+            if(endControl && isEnabled()) return handleEnd(e);
             if(!isEnabled()) return false;
             if (e.getActionMasked()==MotionEvent.ACTION_DOWN || e.getActionMasked()==MotionEvent.ACTION_UP) {
-                double x=(side>0?78:0)+e.getX()*(side==0?153:75)/getWidth()-76.5,y=e.getY()*57/getHeight();
-                double r=Math.hypot(x,y+54.5);
-                if (y<14 || Math.abs(x)>71 || r>113) {
+                if (!inArc(e)) {
                     if (e.getActionMasked()==MotionEvent.ACTION_DOWN) return false;
                     MotionEvent cancel=MotionEvent.obtain(e); cancel.setAction(MotionEvent.ACTION_CANCEL);
                     try { return super.onTouchEvent(cancel); } finally { cancel.recycle(); }

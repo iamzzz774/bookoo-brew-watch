@@ -210,7 +210,11 @@ public final class ScaleService extends Service {
         publish("正在查找 BOOKOO 秤");
         Log.i(TAG, manual?"manual discovery":"foreground auto discovery");
         // Unknown peers still need the full candidate window. A known peer must advertise in this scan.
-        scanner.startScan(Collections.emptyList(),new ScanSettings.Builder()
+        // During brew reconnect we only accept requiredPeer, so let the BT controller filter in hardware.
+        List<ScanFilter> filters = (reconnectingBrew && requiredPeer != null)
+            ? Collections.singletonList(new ScanFilter.Builder().setDeviceAddress(requiredPeer).build())
+            : Collections.emptyList();
+        scanner.startScan(filters,new ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).setPhy(ScanSettings.PHY_LE_ALL_SUPPORTED)
             .setLegacy(!adapter.isLeExtendedAdvertisingSupported()).build(),scanCallback);
         main.postDelayed(scanTimeout,SCAN_MS);
@@ -218,12 +222,35 @@ public final class ScaleService extends Service {
         main.postDelayed(pulse,5000);
     }
     private final ScanCallback scanCallback=new ScanCallback() {
-        @Override public void onScanResult(int type,ScanResult r) { dispatch(()->advertisement(r)); }
-        @Override public void onBatchScanResults(List<ScanResult> rs) { for (ScanResult r:rs) dispatch(()->advertisement(r)); }
+        @Override public void onScanResult(int type,ScanResult r) {
+            if (!isPotentialScale(r)) return;
+            dispatch(()->advertisement(r));
+        }
+        @Override public void onBatchScanResults(List<ScanResult> rs) {
+            for (ScanResult r:rs) {
+                if (!isPotentialScale(r)) continue;
+                dispatch(()->advertisement(r));
+            }
+        }
         @Override public void onScanFailed(int error) {
             dispatch(()->{ if (scanning) finish("蓝牙扫描失败 · "+error); });
         }
     };
+    private static boolean isPotentialScale(ScanResult result) {
+        if (result==null) return false;
+        BluetoothDevice device=result.getDevice();
+        if (device==null) return false;
+        ScanRecord record=result.getScanRecord();
+        List<ParcelUuid> uuids=record==null?null:record.getServiceUuids();
+        String name=record==null?null:record.getDeviceName();
+        if (name==null || name.isEmpty()) {
+            try { name=device.getName(); } catch (SecurityException ignored) {}
+        }
+        String normalized=name==null?"":name.trim().toUpperCase(Locale.ROOT);
+        if (normalized.contains("MT80") || normalized.contains("MOTTO")) return false;
+        boolean knownScaleName=normalized.equals("BOOKOO_SC") || normalized.startsWith("BOOKOO_SC ") || normalized.startsWith("BOOKOO_SC_");
+        return knownScaleName || Telemetry.isScaleCandidate(uuids!=null && uuids.contains(new ParcelUuid(SERVICE)),normalized);
+    }
     private void dispatch(Runnable action) {
         dispatchAfter(action,0);
     }

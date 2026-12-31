@@ -48,6 +48,11 @@ public class ManualGrindTest {
         }
     }
 
+    private static void touchEnd(View v,int action,float y) {
+        long now=android.os.SystemClock.uptimeMillis();
+        android.view.MotionEvent e=android.view.MotionEvent.obtain(now,now,action,v.getWidth()/2f,v.getHeight()*y,0);
+        try { assertTrue(v.dispatchTouchEvent(e)); } finally { e.recycle(); }
+    }
     @Test public void longPressLeftWithoutScaleSavesTimerOnlyAndNeverFabricatesMeasurements() throws Exception {
         try(org.robolectric.android.controller.ActivityController<MainActivity> c=Robolectric.buildActivity(MainActivity.class).setup()) {
             MainActivity a=c.get();
@@ -67,7 +72,24 @@ public class ManualGrindTest {
             session.sample(android.os.SystemClock.elapsedRealtime()+1000,999,50);
             assertEquals(0,session.sampleCount());
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(8));
-            find(content(a),"结束",false).performClick();
+            View end=find(content(a),"结束",false);
+            assertTrue(end.getWidth()>0);
+            org.robolectric.shadows.ShadowLooper clock=org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper());
+            android.app.Dialog before=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+            for(int action:new int[]{1,2,3}) {
+                touchEnd(end,0,.65f);
+                clock.idleFor(java.time.Duration.ofMillis(499));
+                touchEnd(end,action,action==2?0:.65f);
+                clock.idleFor(java.time.Duration.ofMillis(50));
+                assertSame(before,org.robolectric.shadows.ShadowDialog.getLatestDialog());
+                assertTrue(session.isRecording());
+            }
+            touchEnd(end,0,.65f);
+            clock.idleFor(java.time.Duration.ofMillis(499));
+            assertSame(before,org.robolectric.shadows.ShadowDialog.getLatestDialog());
+            clock.idleFor(java.time.Duration.ofMillis(1));
+            assertNotSame(before,org.robolectric.shadows.ShadowDialog.getLatestDialog());
+            touchEnd(end,1,.65f);
             android.app.Dialog dialog=org.robolectric.shadows.ShadowDialog.getLatestDialog();
             find(dialog.getWindow().getDecorView(),"保存",false).performClick();
             assertFalse(session.isRecording());
@@ -80,7 +102,7 @@ public class ManualGrindTest {
             assertEquals("Fixture V60",cup.getString("dripper"));
             assertEquals("Fixture grinder",cup.getString("grinderName"));
             JSONObject note=WatchNote.build(cup);
-            assertEquals(8,note.getLong("totalTime"));
+            assertEquals(10,note.getLong("totalTime")); // 8 s plus canceled gestures and the final hold
             assertFalse(note.has("image")); assertFalse(note.has("images"));
             assertFalse(note.getJSONObject("params").has("water"));
             assertFalse(note.getJSONObject("params").has("ratio"));
@@ -335,7 +357,7 @@ public class ManualGrindTest {
         }
     }
 
-    @Test public void foregroundAutomaticallyScansMt80OnceAndCancelsOnPause() throws Exception {
+    @Test public void foregroundAutomaticallyScansMt80WithBoundedRetryAndCancelsScanOnPause() throws Exception {
         android.content.Context app=RuntimeEnvironment.getApplication();
         org.robolectric.Shadows.shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(
             android.Manifest.permission.BLUETOOTH_SCAN,android.Manifest.permission.BLUETOOTH_CONNECT);
@@ -347,7 +369,8 @@ public class ManualGrindTest {
         try(org.robolectric.android.controller.ActivityController<MainActivity> c=Robolectric.buildActivity(MainActivity.class).setup()) {
             assertEquals(1,scanner.getActiveScans().size());
             assertNotNull(findPrefix(content(c.get()),"磨豆机 · MT80\n查找中"));
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(20,java.util.concurrent.TimeUnit.SECONDS);
+            // Initial 10s scan + 3 bounded backoff retries (6s, 12s, 20s) complete within 80s and stop.
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(80,java.util.concurrent.TimeUnit.SECONDS);
             assertTrue(scanner.getActiveScans().isEmpty());
             assertNotNull(findPrefix(content(c.get()),"磨豆机 · MT80\n未找到设备"));
             c.pause().resume();

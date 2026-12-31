@@ -14,9 +14,10 @@ import org.json.JSONObject;
 
 /** Local-only instrumented render; fixtures never touch BLE, notes or persistence. */
 public final class RenderHarness extends Instrumentation {
-    private boolean holdModal, exitOnly, reminderLabelOnly, brewDimOnly;
+    private boolean endHoldOnly, holdModal, exitOnly, reminderLabelOnly, brewDimOnly;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
+        endHoldOnly="true".equals(args.getString("endHoldOnly"));
         holdModal=args.getBoolean("holdModal") || "true".equals(args.getString("holdModal"));
         exitOnly="true".equals(args.getString("exitOnly"));
         reminderLabelOnly="true".equals(args.getString("reminderLabelOnly"));
@@ -30,6 +31,12 @@ public final class RenderHarness extends Instrumentation {
         try {
             Intent i=new Intent(getTargetContext(),MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             MainActivity a=(MainActivity) startActivitySync(i);
+            if (endHoldOnly) {
+                verifyBrewDim(a);
+                result.putString("stream","PASS: scale fixture: short release and slide out kept recording; hold opened 采样不足 before release.");
+                finish(Activity.RESULT_OK,result);
+                return;
+            }
             if (brewDimOnly) {
                 verifyBrewDim(a);
                 result.putString("stream","\nPASS: X3 focused with dim brightness and keep-on beyond system timeout; touch and finish restore brightness and title. Isolated database.\n");
@@ -236,6 +243,10 @@ public final class RenderHarness extends Instrumentation {
             }
         } finally { runOnMainSync(()->{if(dialog[0]!=null)dialog[0].dismiss();a.finish();}); }
     }
+    private void injectEnd(long down,int action,int x,int y) {
+        MotionEvent event=MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,x,y,0);
+        try { sendPointerSync(event); } finally { event.recycle(); }
+    }
     private void verifyBrewDim(MainActivity a) throws Throwable {
         boolean[] focused={false};
         for (int i=0;i<24 && !focused[0];i++) {
@@ -265,6 +276,28 @@ public final class RenderHarness extends Instrumentation {
                     } catch(Throwable ex) { failure[0]=ex; }
                 });
                 if (failure[0]!=null) throw failure[0];
+                if(endHoldOnly) {
+                    waitForIdleSync();
+                    int[] pos=new int[2];
+                    runOnMainSync(()->{
+                        View end=a.findViewById(android.R.id.content).findViewWithTag("arc-action");
+                        end.getLocationOnScreen(pos);
+                        pos[0]+=end.getWidth()/2; pos[1]+=end.getHeight()*2/3;
+                    });
+                    for(int mode=0;mode<3;mode++) {
+                        long down=SystemClock.uptimeMillis();
+                        injectEnd(down,MotionEvent.ACTION_DOWN,pos[0],pos[1]);
+                        if(mode==0) { SystemClock.sleep(250); injectEnd(down,MotionEvent.ACTION_UP,pos[0],pos[1]); }
+                        if(mode==1) injectEnd(down,MotionEvent.ACTION_MOVE,pos[0],pos[1]-120);
+                        SystemClock.sleep(750);
+                        boolean prompt=getUiAutomation().getRootInActiveWindow().findAccessibilityNodeInfosByText("采样不足").size()>0;
+                        if(mode!=0) injectEnd(down,MotionEvent.ACTION_UP,pos[0],pos[1]-(mode==1?120:0));
+                        if(prompt!=(mode==2) || !fixture.isRecording() || store.history().length()!=0) throw new AssertionError("end mode="+mode+" prompt="+prompt);
+                    }
+                    sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+                    waitForIdleSync();
+                    return;
+                }
                 SystemClock.sleep(MainActivity.BREW_DIM_DELAY_MS+2000);
                 runOnMainSync(()->{
                     try {
@@ -551,4 +584,4 @@ public final class RenderHarness extends Instrumentation {
         if(count<50 || Math.abs((left+right)/2f-size*target)>size*.025f)
             throw new AssertionError(label+" raster not centered: "+left+".."+right+" count="+count);
     }
-}
+} 

@@ -17,6 +17,7 @@ final class Mt80Selection {
     static final String EVENT_SOURCE = "motto80-phone-ble", SNAPSHOT_SOURCE = "motto80-phone-settings-snapshot";
     static final String MODEL = "BOOKOO MOTTO80";
     static final long SNAPSHOT_FRESH_MS = 3000;
+    static final long MAX_SNAPSHOT_AGE_MS = 3600_000L;
     static final int MAX_CHARS = 2000000;
     private static final long LOOKBACK_MS = 600000, EDGE_MS = 3000;
     private static final Pattern ID = Pattern.compile("[0-9a-f]{32}");
@@ -56,6 +57,12 @@ final class Mt80Selection {
 
     synchronized JSONObject reserve(String scope, String noteId, long brewAt, String beanId,
                                     String chosenEventId, Mt80Protocol.Sample current, long now) {
+        return reserve(scope, noteId, brewAt, beanId, chosenEventId, current, null, now);
+    }
+
+    synchronized JSONObject reserve(String scope, String noteId, long brewAt, String beanId,
+                                    String chosenEventId, Mt80Protocol.Sample current,
+                                    Mt80Protocol.Sample fallback, long now) {
         if (!nonempty(scope) || !nonempty(noteId) || brewAt < Mt80Detector.EARLIEST_MS
                 || brewAt > Long.MAX_VALUE - EDGE_MS) throw new IllegalArgumentException("Invalid MT80 cup identity");
         State before = load();
@@ -87,12 +94,19 @@ final class Mt80Selection {
                 binding.put("eventId", selected.optString("eventId")).put("manual", chosenEventId != null);
                 result = eventRecord(selected, chosenEventId != null);
             } else {
-                if (current == null || current.atMs < Mt80Detector.EARLIEST_MS || now < current.atMs
-                        || now - current.atMs > SNAPSHOT_FRESH_MS) return null;
+                Mt80Protocol.Sample snap = null;
+                if (current != null && current.atMs >= Mt80Detector.EARLIEST_MS && now >= current.atMs
+                        && now - current.atMs <= SNAPSHOT_FRESH_MS) {
+                    snap = current;
+                } else if (fallback != null && fallback.atMs >= Mt80Detector.EARLIEST_MS && now >= fallback.atMs
+                        && now - fallback.atMs <= MAX_SNAPSHOT_AGE_MS && fallback.atMs >= brewAt - LOOKBACK_MS) {
+                    snap = fallback;
+                }
+                if (snap == null) return null;
                 result = new JSONObject().put("schemaVersion", 1).put("model", MODEL).put("source", SNAPSHOT_SOURCE)
                         .put("association", "current_parameters_snapshot").put("complete", false)
-                        .put("snapshotId", Mt80Detector.token()).put("capturedAtMs", current.atMs).put("recordedAtMs", now)
-                        .put("bladeGapUm", current.bladeGapUm).put("feedingRpm", current.feedingRpm).put("grindRpm", current.grindRpm)
+                        .put("snapshotId", Mt80Detector.token()).put("capturedAtMs", snap.atMs).put("recordedAtMs", now)
+                        .put("bladeGapUm", snap.bladeGapUm).put("feedingRpm", snap.feedingRpm).put("grindRpm", snap.grindRpm)
                         .put("units", units()).put("note", "设备连接后读取的当前参数；未采集完整磨豆过程。");
                 binding.put("record", copy(result));
             }

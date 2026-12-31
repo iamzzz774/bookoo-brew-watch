@@ -27,7 +27,7 @@ final class WatchEquipment {
         try {
             CloudClient.Config cfg=CloudSettings.load(app);
             String raw=cache.getString("snapshot",null);
-            if(cfg==null || raw==null || raw.length()>32768) return null;
+            if(cfg==null || raw==null || raw.length()>131072) return null;
             JSONObject envelope=new JSONObject(raw);
             return cfg.scope.equals(envelope.optString("scope"))?EquipmentPresets.from(envelope.getJSONObject("data")):null;
         } catch(Exception ignored) { return null; }
@@ -41,7 +41,19 @@ final class WatchEquipment {
                 CloudClient.Config cfg=CloudSettings.load(app);
                 if(cfg==null) outcome=Result.NO_CONNECTION;
                 else {
-                    EquipmentPresets found=new CloudClient(cfg).equipmentPresets();
+                    CloudClient client=new CloudClient(cfg);
+                    EquipmentPresets found=client.equipmentPresets();
+                    if(found!=null && found.needsBeanProcess()) try {
+                        BrewStore store=BrewSession.get(app).store();
+                        org.json.JSONArray cachedBeans=store.beans(cfg.scope);
+                        boolean missing=cachedBeans.length()==0;
+                        for(int i=0;i<cachedBeans.length() && !missing;i++) missing=!cachedBeans.getJSONObject(i).has("process");
+                        if(missing) {
+                            org.json.JSONArray fresh=client.listBeans();
+                            CloudClient.Config active=CloudSettings.load(app);
+                            if(active!=null && active.scope.equals(cfg.scope) && active.key.equals(cfg.key)) store.replaceBeans(cfg.scope,fresh);
+                        }
+                    } catch(Exception ignored) { /* Presets can still sync without a fresh bean list. */ }
                     CloudClient.Config current=CloudSettings.load(app);
                     if(current!=null && current.scope.equals(cfg.scope) && current.key.equals(cfg.key)) {
                         if(found==null) outcome=Result.MISSING;

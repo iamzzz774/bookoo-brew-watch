@@ -19,6 +19,8 @@ public final class Mt80OfflineTest {
         journalCapacity();
         lifecycle();
         verifiedPeerReconnect();
+        fallbackSnapshot();
+        retryPolicy();
         System.out.println(checks + " offline MT80 assertions passed");
     }
 
@@ -351,6 +353,76 @@ public final class Mt80OfflineTest {
         eq(3,port.connects);
         eq(false,port.expedited);
         eq("one",port.verified); // New advertising address is not remembered until verified.
+    }
+
+    private static void fallbackSnapshot() throws Exception {
+        Memory disk = new Memory();
+        Mt80Selection journal = new Mt80Selection(disk);
+        long brewAt = T + 60_000;
+        long finishAt = brewAt + 180_000; // 3 minutes later, MT80 disconnected during brew.
+        Mt80Protocol.Sample preBrew = sample(brewAt - 10_000, "IDLE", 820);
+        JSONObject record = journal.reserve("scope", "cup-fb-1", brewAt, "bean-a", null, null, preBrew, finishAt);
+        check(record != null);
+        eq("motto80-phone-settings-snapshot", record.getString("source"));
+        eq("current_parameters_snapshot", record.getString("association"));
+        eq(820, record.getInt("bladeGapUm"));
+        eq(preBrew.atMs, record.getLong("capturedAtMs"));
+        eq(finishAt, record.getLong("recordedAtMs"));
+        // Reload from persistence to ensure validSnapshot accepts multi-minute fallback snapshots.
+        eq(record.toString(), new Mt80Selection(disk).reserve("scope", "cup-fb-1", brewAt, "bean-a", null, null, null, finishAt + 5000).toString());
+
+        // Fresh current sample still takes precedence over fallback.
+        Mt80Protocol.Sample live = sample(finishAt - 1000, "IDLE", 830);
+        JSONObject liveWins = journal.reserve("scope", "cup-fb-2", brewAt, "bean-a", null, live, preBrew, finishAt);
+        eq(830, liveWins.getInt("bladeGapUm"));
+
+        // Complete grind episode still takes precedence over fallback.
+        journal.add(grind(brewAt - 5000, "bean-b", 780));
+        JSONObject eventWins = journal.reserve("scope", "cup-fb-3", brewAt, "bean-b", null, null, preBrew, finishAt);
+        eq("motto80-phone-ble", eventWins.getString("source"));
+        eq(780, eventWins.getInt("bladeGapUm"));
+
+        // Too-old fallback (before brewAt - LOOKBACK_MS) or >1h age is rejected.
+        Mt80Protocol.Sample tooEarly = sample(brewAt - 600_001, "IDLE", 700);
+        eq(null, journal.reserve("scope", "cup-fb-4", brewAt, "bean-a", null, null, tooEarly, finishAt));
+        eq(null, journal.reserve("scope", "cup-fb-5", brewAt, "bean-a", null, null, preBrew, preBrew.atMs + 3600_001L));
+    }
+
+    private static void retryPolicy() {
+        Mt80Retry r = new Mt80Retry();
+        check(r.ready(1000, true, true, true, false, Mt80Radio.Status.IDLE));
+        r.stagger(1000);
+        check(!r.ready(1449, true, true, true, false, Mt80Radio.Status.IDLE));
+        check(r.ready(1450, true, true, true, false, Mt80Radio.Status.IDLE));
+
+        r.onLoss(2000); // retry #1 after 6s
+        check(!r.ready(7999, true, true, true, false, Mt80Radio.Status.NOT_FOUND));
+        check(r.ready(8000, true, true, true, false, Mt80Radio.Status.NOT_FOUND));
+        r.onLoss(8000); // retry #2 after 12s
+        check(!r.ready(19999, true, true, true, false, Mt80Radio.Status.CONNECT_FAILED));
+        check(r.ready(20000, true, true, true, false, Mt80Radio.Status.CONNECT_FAILED));
+        r.onLoss(20000); // retry #3 after 20s
+        check(!r.ready(39999, true, true, true, false, Mt80Radio.Status.DISCONNECTED));
+        check(r.ready(40000, true, true, true, false, Mt80Radio.Status.DISCONNECTED));
+        r.onLoss(40000); // exhausted
+        check(!r.ready(999_999, true, true, true, false, Mt80Radio.Status.STALE));
+
+        // Non-retryable terminal statuses never auto-retry.
+        r.onResume();
+        check(r.ready(40001, true, true, true, false, Mt80Radio.Status.NOT_FOUND));
+        check(!r.ready(40001, true, true, true, false, Mt80Radio.Status.MULTIPLE));
+        check(!r.ready(40001, true, true, true, false, Mt80Radio.Status.FIRMWARE_OLD));
+        check(!r.ready(40001, true, true, true, false, Mt80Radio.Status.BLUETOOTH_OFF));
+
+        // Linked resets backoff; disconnect pauses even across onResume until manual retryNow.
+        r.linked();
+        r.disconnect();
+        r.onResume();
+        check(r.paused());
+        check(!r.ready(50000, true, true, true, false, Mt80Radio.Status.IDLE));
+        r.retryNow();
+        check(!r.paused());
+        check(r.ready(50000, true, true, true, false, Mt80Radio.Status.IDLE));
     }
 
     private static long enterHandshake(Mt80Link link, FakePort port) {

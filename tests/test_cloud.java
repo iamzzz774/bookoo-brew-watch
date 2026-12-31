@@ -97,7 +97,8 @@ public final class test_cloud {
         JSONArray beans = client(fake).listBeans();
         eq(2, beans.length());
         JSONObject d = beans.getJSONObject(0), a = beans.getJSONObject(1);
-        eq(4, a.length());
+        eq(5, a.length());
+        eq("",a.getString("process"));
         eq("a", a.getString("id"));
         eq(" Ethiopia ", a.getString("name"));
         eq("烘焙", a.getString("roaster"));
@@ -118,7 +119,7 @@ public final class test_cloud {
             eq("id.asc", arg(call, "order"));
             eq("80", arg(call, "limit"));
             eq(offsets[i], arg(call, "offset"));
-            eq("id,name:data->>name,roaster:data->>roaster,roastDate:data->>roastDate,remaining:data->>remaining", arg(call, "select"));
+            eq("id,name:data->>name,roaster:data->>roaster,roastDate:data->>roastDate,remaining:data->>remaining,process:data->>process,componentProcess:data->blendComponents->0->>process", arg(call, "select"));
             eq(KEY, call.getRequestProperty("apikey"));
             eq(null, call.getRequestProperty("Authorization"));
             check(call.disconnected);
@@ -145,13 +146,31 @@ public final class test_cloud {
         String data="{\"kind\":\"bookoo-native-equipment\",\"schemaVersion\":1,\"dripperPresets\":[\"GX2\",\"RF\"],"
             +"\"lastDripper\":\"RF\",\"grinderPresets\":[\"K-Ultra\"],\"lastGrinder\":\"BOOKOO MT80\",\"mt80Enabled\":true}";
         String row="{\"id\":\""+id+"\",\"user_id\":\""+USER+"\",\"data\":"+data+"}";
-        Fake fake=new Fake().reply(200,"["+row+"]");
+        Fake fake=new Fake().reply(200,"["+row+"]").reply(200,"[]");
         EquipmentPresets result=client(fake).equipmentPresets();
         eq("RF",result.lastDripper); eq("GX2",result.drippers.get(0));
         eq("K-Ultra",result.grinders.get(0)); eq("BOOKOO MT80",result.lastGrinder); check(result.mt80Enabled);
         eq("GET",fake.at(0).getRequestMethod()); eq("/rest/v1/user_settings",fake.at(0).getURL().getPath());
         eq("eq."+id,arg(fake.at(0),"id")); eq("eq."+USER,arg(fake.at(0),"user_id"));
         eq(null,client(new Fake().reply(200,"[]")).equipmentPresets());
+        eq(null,result.preferredDripper("水洗"));
+        eq(0,result.preferredDoseTicks("水洗"));
+        String extended=row.replace(id,EquipmentPresets.PREFERENCES_PREFIX+config.scope)
+            .replace("\"schemaVersion\":1","\"schemaVersion\":2,\"dripperByProcess\":{\"水洗\":\"GX2\"},\"doseTicksByDripper\":{\"GX2\":31,\"RF\":36}");
+        EquipmentPresets preferences=client(new Fake().reply(200,"["+row+"]").reply(200,"["+extended+"]")).equipmentPresets();
+        eq("GX2",preferences.preferredDripper("水洗"));
+        eq(31,preferences.preferredDoseTicks("GX2"));
+        eq(36,preferences.preferredDoseTicks("RF"));
+        eq(0,preferences.preferredDoseTicks("水洗"));
+        eq(0,preferences.preferredDoseTicks("V60"));
+        EquipmentPresets stale=client(new Fake().reply(200,"["+row+"]")
+            .reply(200,"["+extended.replace("\"lastDripper\":\"RF\"","\"lastDripper\":\"GX2\"")+"]")).equipmentPresets();
+        eq("RF",stale.lastDripper);
+        eq(0,stale.preferredDoseTicks("水洗"));
+        ioFailure(() -> client(new Fake().reply(200,"["+row+"]")
+            .reply(200,"["+extended.replace(":31",":201")+"]")).equipmentPresets(), "Invalid equipment preset snapshot");
+        eq("水洗",CloudClient.beanProcess(" 水洗 ","日晒"));
+        eq("日晒",CloudClient.beanProcess("  ","日晒"));
         for(String bad:new String[]{"["+row+","+row+"]","["+row.replace(id,"app_settings")+"]",
                 "["+row.replace("\"mt80Enabled\":true","\"mt80Enabled\":false")+"]",
                 "["+row.replace("\"GX2\",\"RF\"","\"RF\",\"RF\"")+"]"}) {
